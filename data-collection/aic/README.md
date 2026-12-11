@@ -9,10 +9,10 @@ python data-collection/aic/main.py 71211 "221 320 4913" --limit 5 > aic-parts.js
 
 In PowerShell 7, the command writes UTF-8 JSON Lines. Each record includes the AIC article number, product name, detail URL, technical specifications, OE references, vehicle applications, and image links. The limit applies per lookup. AIC sometimes returns several matches for one OE number. The parser deduplicates results that share a product URL and checks each detail page against the article number in the search result.
 
-To look up a list, pass a UTF-8 text file with one OEM number per line. Blank lines and repeated numbers are skipped.
+The adjacent `oems.txt` is seeded from GS articles without aftermarket references. Pass it with `--oems`, or supply a different UTF-8 file with one OEM number per line. Blank lines and repeated numbers are skipped.
 
 ```powershell
-python data-collection/aic/main.py --oems 'data-collection/Air suspension specialists/Arnott/oems.txt' > aic-parts.jsonl
+python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
 ```
 
 To parse a product detail page you have already saved, supply the HTML file and its original detail URL.

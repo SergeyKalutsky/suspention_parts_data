@@ -25,9 +25,33 @@ The four data tables are `tech_info`, `original_cross_reference`, `aftermarket_c
 
 To load the parsed Voltage captures and local photos from `data-collection/voltage/csv`, run `python catalog/catalog.py import-voltage`. This joins by the order's Voltage code, records the capture and CSV record behind each observation, and deduplicates an unchanged import. Voltage crosses are reported candidates. Photos from cross-reference listings carry their brand and article number.
 
+Run `python catalog/catalog.py import-specialists` to import the saved Arnott and Bilstein JSON captures. Add `--dry-run` to preview the matches. The import joins existing GS OE numbers to the captured OE reference tables, checks part type and any known axle or side, and saves the aftermarket numbers as candidates with source-scoped specifications, vehicle rows, and available local photos. The source record retains the complete supplier OE reference table and identifies which references supported the GS match.
+
 Use the [AIC Germany parser](data-collection/aic/README.md) to look up AIC or OE numbers and export product specifications, references, and applications for review.
 
 Use the [FEBI parser](<data-collection/Air suspension specialists/FEBI/README.md>) to look up OEM numbers from a text file and save one result per number.
+
+Use the [SACHS parser](<data-collection/Air suspension specialists/SACHS/README.md>) for OEM number lookups in the ZF Aftermarket catalogue.
+
+### OEM queues for a collection run
+
+The `oems.txt` files are ready to copy with the parsers. They contain existing eligible OE numbers for GS articles without an aftermarket cross-reference. The queues put one number per GS article ahead of its alternate numbers, preferring confirmed references and references supported by more sources. SACHS covers the strut queue. Bilstein covers struts, air springs, and compressors. Arnott, Miessler, AIC, and FEBI cover all four part types.
+
+On the collection machine, install Chrome and the Python dependencies, then run the desired collectors from the project directory in PowerShell. Use PowerShell 7 for the AIC JSONL redirection.
+
+```powershell
+python -m pip install selenium beautifulsoup4 requests
+Push-Location 'data-collection/Air suspension specialists/Arnott'
+python main.py
+Pop-Location
+python 'data-collection/Air suspension specialists/Bilstein/main.py'
+python 'data-collection/Air suspension specialists/Miessler Automotive/main.py' --headless
+python 'data-collection/Air suspension specialists/FEBI/main.py'
+python 'data-collection/Air suspension specialists/SACHS/main.py'
+python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
+```
+
+Git excludes collection outputs. Copy Arnott's `pages` and `images` folders, the `results` folders from Bilstein, Miessler, FEBI, and SACHS, and the AIC JSONL file back to the catalogue machine after collection. Copy Arnott's `.arnott-progress.json` if you want to resume that queue on a different machine. Voltage uses its separate distributor article list in `data-collection/voltage/articles.txt`.
 
 Import a UTF-8 JSON Lines file with one observation per line:
 

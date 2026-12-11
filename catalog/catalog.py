@@ -338,6 +338,8 @@ def main():
     commands.add_parser("seed", help="Import the factory order and mapped supplier workbooks")
     commands.add_parser("structure", help="Update the catalog tables and import supplier photos")
     commands.add_parser("import-voltage", help="Import the saved Voltage CSV data and photos")
+    specialists = commands.add_parser("import-specialists", help="Import saved Arnott and Bilstein articles")
+    specialists.add_argument("--dry-run", action="store_true", help="Preview matches without writing")
     evidence = commands.add_parser("import-evidence", help="Import observations from a UTF-8 JSONL file")
     evidence.add_argument("file", type=Path)
     review = commands.add_parser("review", help="Record a decision on a specific claim")
@@ -368,6 +370,10 @@ def main():
                 from voltage import import_voltage
 
                 import_voltage(db)
+            elif args.command == "import-specialists":
+                from specialists import import_specialists
+
+                import_specialists(db, dry_run=args.dry_run)
             elif args.command == "import-evidence":
                 import_evidence(db, args.file)
             else:

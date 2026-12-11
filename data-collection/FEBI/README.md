@@ -7,7 +7,7 @@ python -m pip install -r 'data-collection/Air suspension specialists/FEBI/requir
 python 'data-collection/Air suspension specialists/FEBI/main.py'
 ```
 
-By default the parser reads the adjacent `oems.txt`, which contains two sample lookups. Replace the sample numbers or pass an existing UTF-8 text file with one OE number per line. Blank lines and repeats are skipped. Numbers may contain spaces.
+By default the parser reads the adjacent `oems.txt`, seeded from GS articles without aftermarket references. Pass another UTF-8 text file with one OE number per line to change the queue. Blank lines and repeats are skipped. Numbers may contain spaces.
 
 ```powershell
 python 'data-collection/Air suspension specialists/FEBI/main.py' --oems 'data-collection/Air suspension specialists/Arnott/oems.txt'
