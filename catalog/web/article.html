@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Article · GS Suspension Catalog</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/article.js"></script>
+</head>
+<body>
+    <header class="masthead">
+        <div class="frame"><span class="mark" aria-hidden="true">GS</span><strong>Suspension catalog</strong></div>
+    </header>
+    <main class="frame article-page">
+        <a id="back" class="back" href="/">Catalog</a>
+        <header class="article-header">
+            <div>
+                <p id="category" class="muted"></p>
+                <h1 id="article-code">Article</h1>
+                <p id="article-position"></p>
+                <p id="order-row" class="muted"></p>
+                <div class="summary-copy">
+                    <button id="copy-summary" type="button" disabled>Copy article summary</button>
+                    <p id="copy-status" class="muted" role="status"></p>
+                    <textarea id="copy-fallback" aria-label="Article summary" rows="8" readonly hidden></textarea>
+                </div>
+            </div>
+            <div id="primary-photo"></div>
+        </header>
+        <p id="load-status" role="status">Loading article…</p>
+        <nav id="article-nav" aria-label="Article sections" hidden></nav>
+        <div id="article-tables"></div>
+        <section id="additional-photos" hidden>
+            <h2>More source images</h2>
+            <div class="photo-grid"></div>
+        </section>
+        <section id="sources" hidden>
+            <h2>Sources</h2>
+            <ol id="source-list"></ol>
+        </section>
+    </main>
+    <dialog id="photo-viewer" aria-label="Article images">
+        <div class="viewer-toolbar">
+            <p id="photo-counter" role="status"></p>
+            <button type="button" id="photo-close" autofocus>Close</button>
+        </div>
+        <figure>
+            <img id="viewer-image" alt="">
+            <figcaption id="viewer-caption"></figcaption>
+        </figure>
+        <div class="viewer-controls" id="viewer-controls">
+            <button type="button" id="photo-prev">Previous</button>
+            <button type="button" id="photo-next">Next</button>
+        </div>
+    </dialog>
+</body>
+</html>

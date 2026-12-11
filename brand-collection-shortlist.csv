@@ -1,0 +1,34 @@
+﻿Brand type,Brand,GS articles,GS articles with reported brand,GS articles with inferred brand only,Distinct numbers,GS articles without aftermarket crosses,Part types
+OE,Mercedes-Benz,75,50,25,931,25,Air spring | Compressor | Strut | Valve block
+OE,VAG,64,50,14,419,14,Air spring | Compressor | Strut | Valve block
+OE,BMW,53,25,28,186,24,Air spring | Compressor | Strut | Valve block
+OE,Land Rover,42,27,15,354,15,Air spring | Compressor | Strut | Valve block
+OE,Porsche,38,21,17,324,15,Air spring | Compressor | Strut | Valve block
+OE,Toyota,14,9,5,97,5,Air spring | Compressor | Strut
+OE,Jaguar,12,6,6,57,6,Air spring | Compressor | Strut | Valve block
+OE,Chrysler,11,5,6,123,5,Air spring | Compressor | Strut | Valve block
+OE,Li Auto,9,9,0,18,0,Compressor | Strut | Valve block
+OE,Volvo,8,4,4,34,3,Air spring | Compressor | Strut | Valve block
+OE,GM,7,3,4,59,4,Air spring | Compressor | Strut
+OE,Nissan,6,6,0,29,0,Compressor | Strut
+OE,Zeekr,6,4,2,15,2,Compressor | Strut | Valve block
+OE,Ford,4,2,2,9,2,Air spring | Compressor | Strut | Valve block
+OE,Kia,3,1,2,5,1,Air spring | Valve block
+OE,Fiat,2,2,0,13,0,Air spring | Valve block
+OE,Hyundai,2,2,0,2,0,Valve block
+OE,Tesla,2,2,0,2,0,Compressor | Valve block
+OE,Geely,1,1,0,1,0,Compressor
+OE,Iveco,1,1,0,1,0,Valve block
+Aftermarket,KRAUF,184,184,0,676,0,Air spring | Compressor | Strut | Valve block
+Aftermarket,SENSEN,78,78,0,84,0,Air spring | Strut
+Aftermarket,WABCO,20,20,0,36,0,Compressor | Valve block
+Aftermarket,Motorherz,10,10,0,10,0,Air spring | Compressor | Strut | Valve block
+Aftermarket,Voltage,7,7,0,7,0,Air spring | Compressor
+Aftermarket,AMK,4,4,0,4,0,Compressor
+Aftermarket,Continental,3,3,0,3,0,Compressor | Valve block
+Aftermarket,BNL,2,2,0,4,0,Compressor | Valve block
+Aftermarket,BWI,2,2,0,2,0,Air spring
+Aftermarket,Hitachi,2,2,0,2,0,Compressor
+Aftermarket,ACDelco,1,1,0,2,0,Strut
+Aftermarket,MAS,1,1,0,1,0,Valve block
+Aftermarket,VCC,1,1,0,1,0,Air spring

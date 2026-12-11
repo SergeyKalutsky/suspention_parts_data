@@ -1,0 +1,380 @@
+import argparse
+from contextlib import closing, contextmanager
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import unicodedata
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATABASE = ROOT / "data" / "catalog.sqlite3"
+SOURCE_DIR = ROOT / "data" / "source"
+ORDER_FILE = "Сводная запрос пневма исходник.xlsx"
+CATEGORIES = {"SHS": "Стойки", "SHA": "Баллоны", "ASC": "Компрессоры", "AVB": "Блоки клапанов"}
+GS_CODE = re.compile(r"(SHS|SHA|ASC|AVB)\d+")
+ARTICLE_KINDS = {"identifier", "oe", "oe_text", "aftermarket"}
+CLAIM_TABLES = {
+    "identifier": ("tech_info", "field", "value"),
+    "technical": ("tech_info", "field", "value"),
+    "oe": ("original_cross_reference", "brand", "number"),
+    "oe_text": ("original_cross_reference", "brand", "number"),
+    "aftermarket": ("aftermarket_cross_reference", "brand", "number"),
+    "application": ("application", "field", "value"),
+}
+
+
+def connect(path, *, read_only=False):
+    uri = path.resolve().as_uri() + "?mode=ro" if read_only else path
+    connection = sqlite3.connect(uri, uri=read_only)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def tidy(value):
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def normalize(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def compact(value):
+    return "".join(char for char in normalize(value) if char.isalnum())
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def add_source(db, origin, location, revision=""):
+    values = (origin, location, revision)
+    db.execute("INSERT OR IGNORE INTO source(origin, location, revision) VALUES (?, ?, ?)", values)
+    return db.execute(
+        "SELECT id FROM source WHERE origin = ? AND location = ? AND revision = ?", values
+    ).fetchone()["id"]
+
+
+def add_claim(db, gs_code, kind, value, *, source_id, locator, raw,
+              label="", relationship="as_reported", qualifiers=None):
+    value = tidy(value)
+    if not value:
+        return
+    if kind not in CLAIM_TABLES:
+        raise ValueError(f"Unknown claim kind: {kind}")
+    if qualifiers is not None and not isinstance(qualifiers, dict):
+        raise ValueError("Qualifiers must be a JSON object.")
+    key = compact(value) if kind in ARTICLE_KINDS else normalize(value)
+    table, label_column, value_column = CLAIM_TABLES[kind]
+    qualifiers_json = encode(qualifiers or {})
+    record = db.execute(
+        f"""SELECT c.id FROM claim c JOIN {table} v ON c.id = v.claim_id
+            WHERE c.gs_code = ? AND c.kind = ? AND c.relationship = ? AND c.qualifiers = ?
+              AND v.{label_column} = ? AND v.{value_column} = ?""",
+        (gs_code, kind, relationship, qualifiers_json, label, value),
+    ).fetchone()
+    if record:
+        claim_id = record["id"]
+    else:
+        claim_id = db.execute(
+            "INSERT INTO claim(gs_code, kind, relationship, qualifiers) VALUES (?, ?, ?, ?)",
+            (gs_code, kind, relationship, qualifiers_json),
+        ).lastrowid
+        db.execute(
+            f"INSERT INTO {table}(claim_id, {label_column}, {value_column}, search_key) VALUES (?, ?, ?, ?)",
+            (claim_id, label, value, key),
+        )
+    db.execute(
+        """INSERT INTO evidence(claim_id, source_id, locator, raw) VALUES (?, ?, ?, ?)
+           ON CONFLICT DO NOTHING""",
+        (claim_id, source_id, locator, encode(raw)),
+    )
+
+
+@contextmanager
+def workbook_rows(path):
+    if path.suffix.lower() == ".xls":
+        import xlrd
+
+        book = xlrd.open_workbook(path, on_demand=True)
+        try:
+            sheet = book.sheet_by_index(0)
+            yield sheet.name, (sheet.row_values(index) for index in range(sheet.nrows))
+        finally:
+            book.release_resources()
+    else:
+        from openpyxl import load_workbook
+
+        book = load_workbook(path, read_only=True, data_only=True)
+        try:
+            sheet = book.worksheets[0]
+            yield sheet.title, sheet.values
+        finally:
+            book.close()
+
+
+def workbook_source(db, path, origin):
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return add_source(db, origin, path.relative_to(ROOT).as_posix(), digest)
+
+
+def import_order(db):
+    path = SOURCE_DIR / ORDER_FILE
+    source_id = workbook_source(db, path, "Factory order")
+    supplier_codes = {}
+    with workbook_rows(path) as (sheet, rows):
+        header = next(rows)
+        expected = ("Вид номенклатуры", "GS Code", "Сторона", "Применяемость",
+                    "YOUKEY Code", "Linyi Tianyi Code", "Вольтаж")
+        if tuple(header[:7]) != expected:
+            raise ValueError(f"Unexpected order headers in {path.name} / {sheet}: {header}")
+        for number, row in enumerate(rows, start=2):
+            category, code, position, application, youkey, linyi, voltage = map(tidy, row[:7])
+            if not any((category, code, position, application, youkey, linyi, voltage)):
+                continue
+            match = GS_CODE.fullmatch(code)
+            if not match or CATEGORIES[match[1]] != category or code in supplier_codes:
+                raise ValueError(f"Unexpected or duplicate GS article at {sheet}!B{number}: {code}")
+            db.execute(
+                """INSERT INTO article VALUES (?, ?, ?)
+                   ON CONFLICT(code) DO UPDATE SET category=excluded.category, order_row=excluded.order_row""",
+                (code, category, number),
+            )
+            supplier_codes[code] = {"YOUKEY": youkey, "Linyi Tianyi": linyi}
+            fields = (
+                ("C", "technical", "Fitting position", position),
+                ("D", "application", "Factory application", application),
+                ("E", "identifier", "YOUKEY", youkey),
+                ("F", "identifier", "Linyi Tianyi", linyi),
+                ("G", "identifier", "Вольтаж (order field)", voltage),
+            )
+            for index, (col, kind, label, value) in enumerate(fields, start=2):
+                add_claim(db, code, kind, value, label=label, source_id=source_id,
+                          locator=f"{sheet}!{col}{number}", raw=row[index])
+    if not supplier_codes:
+        raise ValueError("The order contains no GS articles.")
+    return supplier_codes
+
+
+def oe_values(value):
+    for group in re.split(r"[\n,，、;/；]+", tidy(value)):
+        group = group.strip()
+        if not group:
+            continue
+        parts = group.split()
+        if all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{5,24}", part)
+               and any(char.isdigit() for char in part) for part in parts):
+            yield from (("oe", part) for part in dict.fromkeys(parts))
+        else:
+            yield "oe_text", group
+
+
+# File marker, supplier, GS prefix, supplier-code column, imported columns.
+# Indexes are zero-based. OE lists are kept as candidates with the entire cell as evidence.
+CATALOGS = (
+    ("Linyi Tianyi", "Linyi Tianyi", "", 7, {
+        1: ("technical", "Supplier part type"), 2: ("application", "Model"),
+        3: ("application", "Chassis"), 4: ("application", "Model year"),
+        5: ("technical", "Fitting position"), 6: ("technical", "Net weight (kg)"),
+        8: ("application", "Supplier description"), 9: ("oe", ""),
+        11: ("technical", "Packaging dimensions"),
+    }),
+    ("1Strut", "YOUKEY", "SHS", 1, {
+        2: ("oe", ""), 3: ("technical", "Fitting position"), 4: ("application", "Supplier application"),
+    }),
+    ("Valve Block", "YOUKEY", "AVB", 1, {
+        2: ("oe", ""), 3: ("technical", "Pipe ports"), 4: ("application", "Supplier application"),
+    }),
+    ("Air Spring1", "YOUKEY", "SHA", 1, {
+        2: ("oe", ""), 3: ("technical", "Fitting position"), 4: ("application", "Supplier application"),
+    }),
+    ("Air Compressor1", "YOUKEY", "ASC", 1, {
+        2: ("oe", ""), 3: ("technical", "Compressor configuration"), 4: ("application", "Supplier application"),
+    }),
+    ("repair kits", "YOUKEY", "SHA", 0, {
+        1: ("oe", ""), 2: ("application", "Repair kit description"),
+        4: ("technical", "Repair kit note"),
+    }),
+)
+
+
+def field_value(row, index):
+    return row[index] if index < len(row) else None
+
+
+def import_supplier(db, path, specification, supplier_codes):
+    marker, supplier, prefix, code_column, fields = specification
+    source_id = workbook_source(db, path, supplier)
+    lookup = {}
+    for gs_code, codes in supplier_codes.items():
+        if gs_code.startswith(prefix) and codes[supplier]:
+            lookup.setdefault(normalize(codes[supplier]), []).append(gs_code)
+    matches = set()
+    with workbook_rows(path) as (sheet, rows):
+        for row_number, row in enumerate(rows, start=1):
+            supplier_code = tidy(field_value(row, code_column))
+            for gs_code in lookup.get(normalize(supplier_code), []):
+                matches.add(gs_code)
+                qualifiers = {"supplier_code": supplier_code}
+                if marker == "repair kits":
+                    qualifiers["scope"] = "Repair kit quotation"
+                for column, (kind, label) in fields.items():
+                    raw = field_value(row, column)
+                    locator = f"{sheet}!{chr(65 + column)}{row_number}"
+                    if kind == "oe":
+                        for claim_kind, value in oe_values(raw):
+                            add_claim(db, gs_code, claim_kind, value, label=label, source_id=source_id,
+                                      relationship="unspecified", locator=locator, raw=raw,
+                                      qualifiers={"scope": qualifiers["scope"]} if "scope" in qualifiers else None)
+                    else:
+                        add_claim(db, gs_code, kind, raw, label=label, source_id=source_id,
+                                  locator=locator, raw=raw, qualifiers=qualifiers)
+    return len(matches)
+
+
+def initialize_schema(db):
+    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+    if "label" not in {row["name"] for row in db.execute("PRAGMA table_info(claim)")}:
+        db.executescript(schema)
+        return
+    db.execute("PRAGMA foreign_keys = OFF")
+    db.execute("PRAGMA legacy_alter_table = ON")
+    try:
+        db.executescript(
+            """BEGIN IMMEDIATE;
+               DROP VIEW catalog_claim;
+               DROP INDEX claim_by_article;
+               ALTER TABLE claim RENAME TO previous_claim;"""
+            + schema
+            + """INSERT INTO claim(id, gs_code, kind, relationship, qualifiers)
+                 SELECT id, gs_code, kind, relationship, qualifiers FROM previous_claim;"""
+        )
+        for kind, (table, label, value) in CLAIM_TABLES.items():
+            db.execute(
+                f"""INSERT INTO {table}(claim_id, {label}, {value}, search_key)
+                    SELECT id, label, value, search_key FROM previous_claim WHERE kind = ?""",
+                (kind,),
+            )
+        db.execute("DROP TABLE previous_claim")
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("Catalog migration failed its foreign key check.")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.execute("PRAGMA legacy_alter_table = OFF")
+        db.execute("PRAGMA foreign_keys = ON")
+
+
+def seed(db):
+    from photos import import_photos
+
+    initialize_schema(db)
+    with db:
+        codes = import_order(db)
+        print(f"Order: {len(codes)} GS articles")
+        for path in sorted(SOURCE_DIR.iterdir()):
+            spec = next((item for item in CATALOGS if item[0] in path.name), None)
+            if spec:
+                print(f"{path.name}: {import_supplier(db, path, spec, codes)} GS code matches")
+            elif "rubber sleeve" in path.name:
+                workbook_source(db, path, "Rubber sleeve quotation")
+                print(f"{path.name}: component quotation registered separately")
+            elif path.name != ORDER_FILE:
+                print(f"{path.name}: awaiting a verified supplier-column mapping")
+    import_photos(db)
+
+
+def import_evidence(db, path):
+    added = 0
+    with db, path.open(encoding="utf-8-sig") as stream:
+        for index, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+                source = record.pop("source")
+                for field in ("origin", "location"):
+                    if not tidy(source.get(field)):
+                        raise ValueError(f"Source {field} is required")
+                if not tidy(record.get("locator")) or not tidy(record.get("value")):
+                    raise ValueError("Value and source locator are required")
+                record.setdefault("raw", record["value"])
+                add_claim(db, source_id=add_source(db, **source), **record)
+                added += 1
+            except (TypeError, KeyError, ValueError, sqlite3.IntegrityError) as error:
+                raise ValueError(f"{path.name}, line {index}: {error}") from error
+    print(f"Imported {added} observations. Repeated evidence is deduplicated.")
+
+
+def review_claim(db, args):
+    with db:
+        claim = db.execute("SELECT kind, relationship FROM claim WHERE id = ?", (args.claim_id,)).fetchone()
+        if claim is None:
+            raise ValueError(f"Unknown claim #{args.claim_id}")
+        if args.status == "confirmed" and claim["kind"] in {"oe", "oe_text", "aftermarket"}:
+            if claim["kind"] == "oe_text" or claim["relationship"] in {"unspecified", "as_reported"}:
+                raise ValueError("Add a claim with the reviewed number and explicit relationship first.")
+        if not args.reviewer.strip() or not args.note.strip():
+            raise ValueError("Reviewer and review note are required.")
+        db.execute(
+            "INSERT INTO review(claim_id, status, reviewer, note) VALUES (?, ?, ?, ?)",
+            (args.claim_id, args.status, args.reviewer, args.note),
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Maintain the GS suspension parts catalog")
+    parser.add_argument("--db", type=Path, default=DATABASE)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("seed", help="Import the factory order and mapped supplier workbooks")
+    commands.add_parser("structure", help="Update the catalog tables and import supplier photos")
+    commands.add_parser("import-voltage", help="Import the saved Voltage CSV data and photos")
+    evidence = commands.add_parser("import-evidence", help="Import observations from a UTF-8 JSONL file")
+    evidence.add_argument("file", type=Path)
+    review = commands.add_parser("review", help="Record a decision on a specific claim")
+    review.add_argument("claim_id", type=int)
+    review.add_argument("status", choices=("confirmed", "rejected", "needs_review"))
+    review.add_argument("--reviewer", required=True)
+    review.add_argument("--note", required=True)
+    serve = commands.add_parser("serve", help="Open the read-only local catalog")
+    serve.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    if args.command != "seed" and not args.db.is_file():
+        parser.error("Database missing. Run the seed command first.")
+    try:
+        if args.command == "serve":
+            from web import serve_catalog
+
+            serve_catalog(args.db, args.port)
+            return
+        with closing(connect(args.db)) as db:
+            if args.command == "seed":
+                seed(db)
+            elif args.command == "structure":
+                from photos import import_photos
+
+                initialize_schema(db)
+                import_photos(db)
+            elif args.command == "import-voltage":
+                from voltage import import_voltage
+
+                import_voltage(db)
+            elif args.command == "import-evidence":
+                import_evidence(db, args.file)
+            else:
+                review_claim(db, args)
+    except (ValueError, OSError, sqlite3.Error, ImportError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

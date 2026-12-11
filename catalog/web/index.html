@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GS Suspension Catalog</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/app.js"></script>
+</head>
+<body>
+    <header class="masthead">
+        <div class="frame"><span class="mark" aria-hidden="true">GS</span><h1>Suspension catalog</h1></div>
+    </header>
+    <main class="frame">
+        <section aria-label="Catalog search">
+            <nav id="categories" aria-label="Part category"></nav>
+            <div class="filters">
+                <label>Search articles
+                    <input id="query" type="search" placeholder="GS, supplier or OE number, vehicle, chassis" autocomplete="off">
+                </label>
+                <label>Coverage
+                    <select id="gap">
+                        <option value="">All articles</option>
+                        <option value="oe_count">No OE candidates</option>
+                        <option value="confirmed_oe">No confirmed OE links</option>
+                        <option value="applications">No application records</option>
+                        <option value="manufacturer_codes">No YOUKEY or Linyi code</option>
+                    </select>
+                </label>
+            </div>
+        </section>
+        <p id="result-count" class="muted" role="status">Loading articles…</p>
+        <section class="table-wrap" aria-label="Articles">
+            <table>
+                <thead><tr><th scope="col">GS code</th><th scope="col">Part category</th>
+                    <th scope="col">Reported application</th><th scope="col">OE numbers</th></tr></thead>
+                <tbody id="results"></tbody>
+            </table>
+        </section>
+    </main>
+</body>
+</html>

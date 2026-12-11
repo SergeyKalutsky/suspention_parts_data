@@ -1,0 +1,38 @@
+# Collected records and images
+*.[jJ][sS][oO][nN]
+*.[jJ][sS][oO][nN][lL]
+*.[nN][dD][jJ][sS][oO][nN]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[wW][eE][bB][pP]
+*.[gG][iI][fF]
+*.[bB][mM][pP]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+
+# Project settings and parser input
+!/.vscode/settings.json
+!/tecdoc-pilot/review.json
+
+# Local catalog database and supplier workbooks
+/data/
+
+# Scraped pages, collection output, and TecDoc captures
+/data-collection/**/*.html
+/data-collection/**/pages/
+/data-collection/**/results/
+/data-collection/**/images/
+/data-collection/**/csv/
+/data-collection/voltage/tmp????????/
+/tecdoc-pilot/captures/
+/tecdoc-pilot/exports/
+/tecdoc-pilot/open-screen-example/
+/tecdoc-pilot/replay/
+/tecdoc-pilot/tmp????????/
+
+# In-progress data exports
+*.csv.part
+*.csv.tmp
+*.json.tmp
+*.jsonl.tmp
