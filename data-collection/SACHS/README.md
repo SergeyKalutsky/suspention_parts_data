@@ -5,8 +5,8 @@ The parser follows the FEBI batch workflow with Chrome and the [ZF Aftermarket c
 The adjacent `oems.txt` is seeded from GS struts without aftermarket references. Use `--oems` to point to a different UTF-8 text file with one OE number per line. Blank lines, comments starting with `#`, and duplicate numbers are skipped.
 
 ```powershell
-python -m pip install -r 'data-collection/Air suspension specialists/SACHS/requirements.txt'
-python 'data-collection/Air suspension specialists/SACHS/main.py'
+python -m pip install -r data-collection/SACHS/requirements.txt
+python data-collection/SACHS/main.py
 ```
 
 By default, each completed lookup writes `results/oem-<number>.json` beside the script. Use `--output` to choose another folder. Results include the input and search URL, SACHS article numbers and product URLs, and any OE reference rows, specifications, vehicle rows, and image links exposed by the product page.

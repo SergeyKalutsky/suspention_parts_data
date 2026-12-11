@@ -29,9 +29,9 @@ Run `python catalog/catalog.py import-specialists` to import the saved Arnott an
 
 Use the [AIC Germany parser](data-collection/aic/README.md) to look up AIC or OE numbers and export product specifications, references, and applications for review.
 
-Use the [FEBI parser](<data-collection/Air suspension specialists/FEBI/README.md>) to look up OEM numbers from a text file and save one result per number.
+Use the [FEBI parser](data-collection/FEBI/README.md) to look up OEM numbers from a text file and save one result per number.
 
-Use the [SACHS parser](<data-collection/Air suspension specialists/SACHS/README.md>) for OEM number lookups in the ZF Aftermarket catalogue.
+Use the [SACHS parser](data-collection/SACHS/README.md) for OEM number lookups in the ZF Aftermarket catalogue.
 
 ### OEM queues for a collection run
 
@@ -41,17 +41,15 @@ On the collection machine, install Chrome and the Python dependencies, then run 
 
 ```powershell
 python -m pip install selenium beautifulsoup4 requests
-Push-Location 'data-collection/Air suspension specialists/Arnott'
-python main.py
-Pop-Location
-python 'data-collection/Air suspension specialists/Bilstein/main.py'
-python 'data-collection/Air suspension specialists/Miessler Automotive/main.py' --headless
-python 'data-collection/Air suspension specialists/FEBI/main.py'
-python 'data-collection/Air suspension specialists/SACHS/main.py'
+python data-collection/Arnott/main.py
+python data-collection/Bilstein/main.py
+python 'data-collection/Miessler Automotive/main.py' --headless
+python data-collection/FEBI/main.py
+python data-collection/SACHS/main.py
 python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
 ```
 
-Git excludes collection outputs. Copy Arnott's `pages` and `images` folders, the `results` folders from Bilstein, Miessler, FEBI, and SACHS, and the AIC JSONL file back to the catalogue machine after collection. Copy Arnott's `.arnott-progress.json` if you want to resume that queue on a different machine. Voltage uses its separate distributor article list in `data-collection/voltage/articles.txt`.
+Git excludes collection outputs. Copy Arnott's `pages` and `images` folders, the `results` folders from Bilstein, Miessler, FEBI, and SACHS, and the AIC JSONL file back to the catalogue machine after collection. Copy Arnott's `.arnott-progress.json` to resume completed lookups on a different machine. Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses its separate distributor article list in `data-collection/voltage/articles.txt`.
 
 Import a UTF-8 JSON Lines file with one observation per line:
 

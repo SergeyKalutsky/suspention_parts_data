@@ -1,4 +1,3 @@
-import argparse
 import json
 import re
 from collections import Counter
@@ -342,11 +341,6 @@ def close_browser(driver):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Collect Arnott articles by OE number.")
-    parser.add_argument("--oem", action="append", help="retry this OE number regardless of its checkpoint")
-    args = parser.parse_args()
-    if args.oem and any(not number.strip() for number in args.oem):
-        parser.error("--oem requires a nonempty number")
     started = monotonic()
     stats = Counter()
     pages = ROOT / "pages"
@@ -367,12 +361,9 @@ def main():
     completed = set(progress.get("completed", []))
     unfinished = set(progress.get("unfinished", []))
     pending = progress.get("pending")
-    oems = args.oem or (ROOT / "oems.txt").read_text(encoding="utf-8-sig").splitlines()
+    oems = (ROOT / "oems.txt").read_text(encoding="utf-8-sig").splitlines()
     if pending:
-        if args.oem:
-            unfinished.add(pending)
-        else:
-            oems.sort(key=lambda line: line.strip().upper() != pending)
+        oems.sort(key=lambda line: line.strip().upper() != pending)
     seen = set()
     driver = None
     try:
@@ -387,7 +378,7 @@ def main():
                 continue
             seen.add(key)
 
-            if key in completed and key not in unfinished and key != pending and not args.oem:
+            if key in completed and key not in unfinished and key != pending:
                 stats["completed_skipped"] += 1
                 continue
 
