@@ -9,7 +9,8 @@ from catalog import ROOT, add_claim, add_source, compact, encode, normalize, tid
 from photos import ALLOWED_IMAGES
 
 
-SPECIALISTS = ROOT / "data-collection" / "Air suspension specialists"
+SPECIALISTS = ROOT / "data-collection"
+LEGACY_SPECIALISTS = SPECIALISTS / "Air suspension specialists"
 CAPTURES = {"Arnott": "pages", "Bilstein": "results"}
 ORIGINS = tuple(f"{brand} catalog" for brand in CAPTURES)
 PART_TYPES = {
@@ -144,6 +145,19 @@ def add_article(db, gs_code, source_id, locator, raw, article, brand, number, pr
     return photo(db, SPECIALISTS / brand, gs_code, source_id, locator, f"{scope} cross-reference", image)
 
 
+def capture_source(db, brand, path, content):
+    origin = f"{brand} catalog"
+    revision = sha256(content).hexdigest()
+    legacy = (LEGACY_SPECIALISTS / path.relative_to(SPECIALISTS)).relative_to(ROOT).as_posix()
+    previous = db.execute(
+        "SELECT id FROM source WHERE origin = ? AND location = ? AND revision = ?",
+        (origin, legacy, revision),
+    ).fetchone()
+    if previous:
+        return previous["id"]
+    return add_source(db, origin, path.relative_to(ROOT).as_posix(), revision)
+
+
 def import_specialists(db, *, dry_run=False):
     index = existing_references(db)
     positions = dict(db.execute(
@@ -191,8 +205,7 @@ def import_specialists(db, *, dry_run=False):
                         if dry_run:
                             continue
                         if source_id is None:
-                            source_id = add_source(db, f"{brand} catalog", path.relative_to(ROOT).as_posix(),
-                                                   sha256(content).hexdigest())
+                            source_id = capture_source(db, brand, path, content)
                         locator = f"Article {number}" if brand == "Arnott" else f"articles[{line - 1}] · {number}"
                         raw = {
                             "article": number, "product_type": product_type, "fitting_position": position,
