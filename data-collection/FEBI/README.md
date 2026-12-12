@@ -13,6 +13,6 @@ By default the parser reads the adjacent `oems.txt`, seeded from GS articles wit
 python data-collection/FEBI/main.py --oems data-collection/Arnott/oems.txt
 ```
 
-Each completed lookup writes `results/oem-<number>.json` beside the script. Use `--output` to choose another directory. Results include the input number, search URL, and FEBI matches from the partsfinder passenger-car catalogue. The article data includes the description, specifications, comparison numbers, displayed vehicle models and variants, image links, and source URL. The catalogue can return related numbers with kit suffixes. Review the article's comparison numbers before treating a search hit as a direct replacement.
+Each completed lookup writes `results/oem-<number>.json` beside the script. Each article is also saved during collection as JSON and source HTML under `results/pages`, with downloaded photos under `results/images`. Use `--output` to choose another results directory. The captures include specifications, comparison numbers, displayed vehicle models and variants, photo URLs and local paths, and the source URL. The catalogue can return related numbers with kit suffixes. Review the article's comparison numbers before treating a search hit as a direct replacement.
 
-Rerunning skips completed files, including confirmed empty results. A failed lookup remains pending for the next run. Use a new output directory to refresh the entire list.
+Rerunning skips confirmed empty results and lookups with complete captures. It backfills missing captures for older OEM result files and reuses saved articles when retrying a failed lookup or missing photo. Use a new output directory to collect the entire list again.

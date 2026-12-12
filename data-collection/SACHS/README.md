@@ -9,6 +9,6 @@ python -m pip install -r data-collection/SACHS/requirements.txt
 python data-collection/SACHS/main.py
 ```
 
-By default, each completed lookup writes `results/oem-<number>.json` beside the script. Use `--output` to choose another folder. Results include the input and search URL, SACHS article numbers and product URLs, and any OE reference rows, specifications, vehicle rows, and image links exposed by the product page.
+By default, each completed lookup writes `results/oem-<number>.json` beside the script. The collector saves each article's JSON and source HTML under `results/pages/<country>` as it goes and saves product photos under `results/images`. Use `--output` to choose another results folder. The captures include SACHS article numbers and product URLs, OE reference rows, specifications, vehicle rows, and available photos.
 
-An article with `exact_oe_reference: true` contains the exact input number in the parsed OE reference section after normalization. A lookup with SACHS results and no exact OE reference is marked `review`. If the parser sees an unfamiliar result page or cannot identify a product's brand, the lookup stays pending. Completed results are skipped on subsequent runs for the same market. Use a fresh output directory to refresh the list.
+An article with `exact_oe_reference: true` contains the exact input number in the parsed OE reference section after normalization. A lookup with SACHS results and no exact OE reference is marked `review`. If a page or photo fails, the lookup stays pending and completed article captures remain available. Reruns skip complete lookups for the same market and backfill missing files. Use a fresh output directory to refresh the list.

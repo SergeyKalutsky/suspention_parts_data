@@ -2,11 +2,155 @@
 
 import json
 import logging
+import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timezone
+from hashlib import sha256
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import monotonic
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+
+PHOTO_EXTENSIONS = {
+    "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png",
+    "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp",
+}
+
+
+def write_atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+            temporary = Path(file.name)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def write_json(path, data):
+    content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    write_atomic(path, content.encode("utf-8"))
+
+
+def has_content(path):
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def download_photo(root, url):
+    source = urlsplit(url)
+    if source.scheme not in {"https", "http"} or not source.netloc:
+        raise ValueError(f"Invalid photo URL {url}")
+    stem = sha256(url.encode()).hexdigest()[:24]
+    for path in (root / "images").glob(f"{stem}.*"):
+        if path.suffix in PHOTO_EXTENSIONS.values() and has_content(path):
+            return {"url": url, "path": path.relative_to(root).as_posix()}
+    request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(request, timeout=30) as response:
+        extension = PHOTO_EXTENSIONS.get(response.headers.get_content_type())
+        data = response.read()
+        if extension is None or not data:
+            raise ValueError(f"Unexpected photo response from {url}")
+    relative = Path("images") / (stem + extension)
+    write_atomic(root / relative, data)
+    return {"url": url, "path": relative.as_posix()}
+
+
+class ArticleStore:
+    """Keep completed detail pages independently from their OEM lookups."""
+
+    def __init__(self, root, *, market="", distinguish_urls=False):
+        self.root = root
+        self.pages = root / "pages" / market
+        self.distinguish_urls = distinguish_urls
+
+    def path(self, number, url):
+        number = "".join(number.upper().split())
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{0,79}", number):
+            number = "~" + sha256(number.encode()).hexdigest()[:24]
+        if self.distinguish_urls:
+            number += "-" + sha256(url.encode()).hexdigest()[:16]
+        return self.pages / f"article-{number}.json"
+
+    def read(self, number, url):
+        path = self.path(number, url)
+        try:
+            article = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(article, dict) or article.get("source_url") != url:
+            return None
+        stored_number = article.get("article")
+        if not isinstance(stored_number, str) or self.path(stored_number, url) != path:
+            return None
+        if "image_urls" in article and not isinstance(article["image_urls"], list):
+            return None
+        photo = article.get("image")
+        if photo is not None and not isinstance(photo, dict):
+            return None
+        if not has_content(path.with_suffix(".html")):
+            return None
+        return article
+
+    def save(self, article, html):
+        path = self.path(article["article"], article["source_url"])
+        write_atomic(path.with_suffix(".html"), html.encode("utf-8"))
+        write_json(path, article)
+
+    def has_photo(self, record):
+        relative = record.get("path") if isinstance(record, dict) else None
+        if not isinstance(relative, str):
+            return False
+        path = Path(relative)
+        return (len(path.parts) == 2 and path.parts[0] == "images"
+                and path.parts[1] not in {".", ".."} and has_content(self.root / path))
+
+    def photos_complete(self, article):
+        if "image_urls" in article:
+            photos = article.get("images", [])
+            return (isinstance(photos, list) and all(self.has_photo(photo) for photo in photos)
+                    and [photo.get("url") for photo in photos] == article["image_urls"])
+        photo = article.get("image")
+        return photo is None or self.has_photo(photo)
+
+    def complete(self, article):
+        number, url = article.get("article"), article.get("source_url")
+        if not isinstance(number, str) or not isinstance(url, str):
+            return False
+        stored = self.read(number, url)
+        return stored is not None and self.photos_complete(stored) and self.photos_complete(article)
+
+    def save_photos(self, article):
+        if self.photos_complete(article):
+            return
+        try:
+            if "image_urls" in article:
+                article["images"] = []
+                failures = []
+                for url in article["image_urls"]:
+                    try:
+                        article["images"].append(download_photo(self.root, url))
+                    except (OSError, ValueError) as error:
+                        failures.append((url, error))
+                if failures:
+                    url, error = failures[0]
+                    raise OSError(f"{len(failures)} photo download(s) failed. First failure at {url}: {error}") from error
+            else:
+                article["image"] = download_photo(self.root, article["image"]["url"])
+        finally:
+            write_json(self.path(article["article"], article["source_url"]), article)
 
 
 def duration(seconds):
@@ -70,9 +214,7 @@ class CollectionRun:
                 "results": self.results,
                 "not_attempted": self.pending[len(self.results):],
             }
-            temporary = self.report_path.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(self.report_path)
+            write_json(self.report_path, payload)
             self.note(f"Run report saved to {self.report_path}")
         finally:
             self.logger.removeHandler(self.handler)

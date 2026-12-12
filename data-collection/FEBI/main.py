@@ -4,7 +4,6 @@ import re
 import sys
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -18,7 +17,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import CollectionRun
+from collection_run import ArticleStore, CollectionRun, write_json
 
 
 ROOT = Path(__file__).resolve().parent
@@ -54,7 +53,7 @@ def result_path(directory, key):
     return directory / f"oem-{stem}.json"
 
 
-def completed(path, key):
+def completed(path, key, store):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
@@ -67,21 +66,9 @@ def completed(path, key):
     if result.get("status") == "no_match":
         return not articles
     return result.get("status") == "matched" and bool(articles) and all(
-        isinstance(article, dict) and article.get("article") and article.get("source_url")
+        isinstance(article, dict) and store.complete(article)
         for article in articles
     )
-
-
-def save_result(path, result):
-    file = NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False)
-    temporary = Path(file.name)
-    try:
-        with file:
-            json.dump(result, file, ensure_ascii=False, indent=2)
-            file.write("\n")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def parse_search_page(html):
@@ -263,14 +250,15 @@ class Catalogue:
 def main():
     parser = argparse.ArgumentParser(description="Look up FEBI articles from a one-OEM-per-line text file.")
     parser.add_argument("--oems", type=Path, default=ROOT / "oems.txt", help="OEM list (default: beside the script)")
-    parser.add_argument("--output", type=Path, default=ROOT / "results", help="directory for per-OEM JSON files")
+    parser.add_argument("--output", type=Path, default=ROOT / "results", help="directory for results and article captures")
     args = parser.parse_args()
     oems, duplicates = read_oems(args.oems)
     if not oems:
         parser.error(f"{args.oems} does not contain any OEM numbers")
 
+    store = ArticleStore(args.output)
     pending = [(key, oem, result_path(args.output, key)) for key, oem in oems.items()]
-    pending = [(key, oem, path) for key, oem, path in pending if not completed(path, key)]
+    pending = [(key, oem, path) for key, oem, path in pending if not completed(path, key, store)]
     with CollectionRun(args.output, "FEBI", [oem for _, oem, _ in pending],
                        skipped=len(oems) - len(pending), duplicates=duplicates) as run:
         if not pending:
@@ -278,33 +266,45 @@ def main():
         options = Options()
         options.add_argument("--headless=new")
         options.add_argument("--window-size=1440,1000")
-        article_cache = {}
         with webdriver.Chrome(options=options) as browser:
             browser.set_page_load_timeout(30)
             catalogue = Catalogue(browser)
             for key, oem, path in pending:
                 run.begin(oem)
-                stage = "searching catalogue"
                 try:
                     search_url, links = catalogue.find_articles(key)
-                    articles = []
-                    for number, url in links.items():
-                        if number not in article_cache:
-                            stage = f"reading article {number}"
-                            article_cache[number] = catalogue.collect_article(number, url)
-                        articles.append(article_cache[number])
                 except (WebDriverException, CatalogueError) as error:
-                    detail = run.failure(error, browser=browser, context=stage)
+                    detail = run.failure(error, browser=browser, context="searching catalogue")
                     run.record("failed", detail=detail)
                     continue
-                save_result(path, {
+
+                articles = []
+                errors = []
+                saved = reused = 0
+                for number, url in links.items():
+                    try:
+                        article = store.read(number, url)
+                        if article is None:
+                            article = catalogue.collect_article(number, url)
+                            store.save(article, browser.page_source)
+                            saved += 1
+                        else:
+                            reused += 1
+                        store.save_photos(article)
+                        articles.append(article)
+                    except (WebDriverException, CatalogueError, OSError, ValueError) as error:
+                        errors.append(run.failure(error, browser=browser, context=f"capturing article {number} at {url}"))
+                if errors:
+                    run.record("failed", articles=saved, articles_skipped=reused, detail=errors[0])
+                    continue
+                write_json(path, {
                     "oem": oem,
                     "oem_key": key,
                     "search_url": search_url,
                     "status": "matched" if articles else "no_match",
                     "articles": articles,
                 })
-                run.record("matched" if articles else "no_match", articles=len(articles))
+                run.record("matched" if articles else "no_match", articles=saved, articles_skipped=reused)
     return int(bool(run.counts["failed"]))
 
 

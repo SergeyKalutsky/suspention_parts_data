@@ -10,6 +10,7 @@ from email import policy
 from email.parser import BytesParser
 from hashlib import sha256
 from pathlib import Path
+from shutil import copyfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
@@ -136,8 +137,11 @@ def application_rows(section):
             yield (*fields, raw)
 
 
-def extract(path):
-    soup, source_url, embedded = read_capture(path)
+def extract(path, *, html=None):
+    if html is None:
+        soup, source_url, embedded = read_capture(path)
+    else:
+        soup, source_url, embedded = BeautifulSoup(html, "html.parser"), "", {}
     canonical = soup.select_one('link[rel="canonical"][href], meta[property="og:url"][content]')
     if not source_url and canonical:
         source_url = canonical.get("href") or canonical.get("content", "")
@@ -284,13 +288,20 @@ def append_csvs(directory, rows, scanned_directories):
 
         for path, header, has_header, needs_newline, pending in plans:
             if not has_header or pending:
-                with path.open("a", encoding="utf-8-sig", newline="") as stream:
-                    writer = csv.writer(stream)
-                    if not has_header:
-                        writer.writerow(header)
-                    elif needs_newline:
-                        stream.write("\r\n")
-                    writer.writerows(pending)
+                temporary = path.with_suffix(".csv.part")
+                try:
+                    if has_header:
+                        copyfile(path, temporary)
+                    with temporary.open("a" if has_header else "w", encoding="utf-8-sig", newline="") as stream:
+                        writer = csv.writer(stream)
+                        if not has_header:
+                            writer.writerow(header)
+                        elif needs_newline:
+                            stream.write("\r\n")
+                        writer.writerows(pending)
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
             print(f"{path.name}: {len(pending)} rows added")
 
         write_capture_audit(directory, rows["capture_audit"], scanned_directories)

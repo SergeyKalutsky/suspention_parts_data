@@ -21,7 +21,7 @@ from selenium.webdriver.support import expected_conditions as EC
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import CollectionRun
+from collection_run import CollectionRun, has_content, write_atomic, write_json
 
 
 HOME_URL = "https://web.tecalliance.net/arnott/en/home"
@@ -50,21 +50,32 @@ def get_image(driver, number):
     if not url:
         return None
 
-    image_path = Path("images") / f"{number}.jpg"
-    path = ROOT / image_path
-    path.parent.mkdir(exist_ok=True)
+    return {"url": url, "path": f"images/{number}.jpg"}
 
-    if not path.exists():
-        response = requests.get(url, timeout=30)
+
+def save_image(image):
+    if image is None:
+        return
+    path = ROOT / image["path"]
+    if not has_content(path):
+        response = requests.get(image["url"], timeout=30)
         response.raise_for_status()
-        temporary = path.with_suffix(".jpg.tmp")
-        temporary.write_bytes(response.content)
-        temporary.replace(path)
+        if not response.content or not response.headers.get("Content-Type", "").lower().startswith("image/"):
+            raise ValueError(f"Unexpected Arnott image response for {image['url']}")
+        write_atomic(path, response.content)
 
-    return {
-        "url": url,
-        "path": image_path.as_posix()
-    }
+
+def valid_capture(path, data):
+    if not isinstance(data, dict) or data.get("article") != path.stem or not has_content(path.with_suffix(".html")):
+        return False
+    if not isinstance(data.get("criteria"), dict) or not isinstance(data.get("oe_numbers"), dict):
+        return False
+    if not isinstance(data.get("vehicles"), list) or "images" not in data:
+        return False
+    image = data["images"]
+    return image is None or (
+        isinstance(image, dict) and image.get("url") and image.get("path") == f"images/{path.stem}.jpg"
+    )
 
 
 def get_criteria(driver):
@@ -273,12 +284,6 @@ def get_vehicles(driver):
     return vehicles
 
 
-def write_json(path, data):
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
-    temporary.replace(path)
-
-
 def search_result(driver, rows_locator):
     rows = driver.find_elements(*rows_locator)
     if rows:
@@ -348,6 +353,15 @@ def collect_oem(driver, wait, oem, pages, saved_articles, seen_articles, stats, 
 
         first_encounter = json_path not in seen_articles
         seen_articles.add(json_path)
+        if json_path not in saved_articles and json_path.exists():
+            try:
+                cached = json.loads(json_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cached = None
+            if valid_capture(json_path, cached):
+                context.update(article=number, stage="restoring article photo")
+                save_image(cached["images"])
+                saved_articles.add(json_path)
         if json_path in saved_articles:
             if first_encounter:
                 stats["articles_skipped"] += 1
@@ -381,7 +395,7 @@ def collect_oem(driver, wait, oem, pages, saved_articles, seen_articles, stats, 
         }
         context["stage"] = "reading article criteria"
         data["criteria"] = get_criteria(driver)
-        context["stage"] = "downloading article image"
+        context["stage"] = "finding article image"
         data["images"] = get_image(driver, number)
         context["stage"] = "reading OE numbers"
         data["oe_numbers"] = get_oe_numbers(driver, wait)
@@ -390,10 +404,12 @@ def collect_oem(driver, wait, oem, pages, saved_articles, seen_articles, stats, 
         data["vehicles"] = get_vehicles(driver)
 
         context["stage"] = "saving article"
-        (pages / f"{number}.html").write_text(driver.page_source, encoding="utf-8")
+        write_atomic(pages / f"{number}.html", driver.page_source.encode("utf-8"))
         write_json(json_path, data)
-        saved_articles.add(json_path)
         stats["articles_saved"] += 1
+        context["stage"] = "downloading article image"
+        save_image(data["images"])
+        saved_articles.add(json_path)
         run.note(f"  {number} saved with {len(data['vehicles'])} vehicle rows")
 
         context["stage"] = "returning to search results"
@@ -428,8 +444,9 @@ def main():
         except (ValueError, OSError) as error:
             unreadable.append((path, str(error)))
             continue
-        if isinstance(data, dict):
+        if valid_capture(path, data) and (data["images"] is None or has_content(ROOT / data["images"]["path"])):
             saved_articles.add(path)
+    saved_numbers = {path.stem for path in saved_articles}
 
     checkpoint_path = ROOT / ".arnott-progress.json"
     progress = {}
@@ -437,6 +454,7 @@ def main():
         progress = json.loads(checkpoint_path.read_text(encoding="utf-8"))
     completed = set(progress.get("completed", []))
     unfinished = set(progress.get("unfinished", []))
+    articles_by_oem = progress.get("articles_by_oem", {})
     pending = progress.get("pending")
     queue = []
     seen = set()
@@ -449,7 +467,8 @@ def main():
             stats["duplicates"] += 1
             continue
         seen.add(key)
-        if key in completed and key not in unfinished and key != pending:
+        if (key in completed and key not in unfinished and key != pending
+                and saved_numbers.issuperset(articles_by_oem.get(key, []))):
             stats["completed_skipped"] += 1
         else:
             queue.append((key, oem))
@@ -469,7 +488,8 @@ def main():
                 run.begin(oem)
                 completed.discard(key)
                 write_json(checkpoint_path, {
-                    "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": key
+                    "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": key,
+                    "articles_by_oem": articles_by_oem,
                 })
                 seen_articles = set()
                 article_stats = Counter()
@@ -516,10 +536,12 @@ def main():
                 if outcome in {"matched", "no_match"}:
                     completed.add(key)
                     unfinished.discard(key)
+                    articles_by_oem[key] = sorted(path.stem for path in seen_articles) if outcome == "matched" else []
                 else:
                     unfinished.add(key)
                 write_json(checkpoint_path, {
-                    "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": None
+                    "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": None,
+                    "articles_by_oem": articles_by_oem,
                 })
                 run.record(outcome, articles=article_stats["articles_saved"],
                            articles_skipped=article_stats["articles_skipped"], detail=detail)

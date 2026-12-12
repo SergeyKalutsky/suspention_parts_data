@@ -4,7 +4,6 @@ import re
 import sys
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 
@@ -12,7 +11,7 @@ import requests
 from bs4 import BeautifulSoup
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import CollectionRun
+from collection_run import CollectionRun, write_atomic
 
 
 ROOT = Path(__file__).resolve().parent
@@ -175,19 +174,6 @@ def image_path(stem, url):
     suffix = Path(urlsplit(url).path).suffix.lower()
     fingerprint = sha256(url.encode("utf-8")).hexdigest()[:16]
     return Path("images") / stem / f"{fingerprint}{suffix if suffix in IMAGE_SUFFIXES else '.img'}"
-
-
-def write_atomic(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
-            temporary = Path(file.name)
-            file.write(content)
-        temporary.replace(path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 def image_records(stem, product):

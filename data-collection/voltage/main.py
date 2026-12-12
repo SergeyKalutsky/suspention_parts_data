@@ -8,11 +8,19 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import CollectionRun
+from collection_run import CollectionRun, write_atomic
 from parser import capture_outcome, extract
 
 
 ROOT = Path(__file__).resolve().parent
+
+
+def saved_status(path):
+    try:
+        rows, _ = extract(path)
+        return capture_outcome(rows)[0]
+    except (OSError, ValueError):
+        return "unconfirmed"
 
 
 def main():
@@ -21,15 +29,17 @@ def main():
     articles = list(dict.fromkeys(numbers))
     pages = ROOT / "pages"
     pages.mkdir(exist_ok=True)
+    saved = {article: saved_status(pages / f"{article}.html") for article in articles}
+    pending = [article for article in articles if saved[article] != "matched"]
     options = Options()
     options.add_argument("--start-maximized")
-    with CollectionRun(ROOT / "results", "Voltage", articles,
+    with CollectionRun(ROOT / "results", "Voltage", pending, skipped=len(articles) - len(pending),
                        duplicates=len(numbers) - len(articles), unit="article") as run:
-        if not articles:
+        if not pending:
             return 0
         with webdriver.Chrome(options=options) as browser:
             browser.set_page_load_timeout(30)
-            for article in articles:
+            for article in pending:
                 run.begin(article)
                 try:
                     browser.get("https://voltag.ru/catalog")
@@ -39,12 +49,14 @@ def main():
                     browser.find_element(By.ID, "header_search_button").click()
                     sleep(3)
                     capture = pages / f"{article}.html"
-                    capture.write_text(browser.page_source, encoding="utf-8")
-                    rows, _ = extract(capture)
+                    html = browser.page_source
+                    rows, _ = extract(capture, html=html)
+                    status, detail = capture_outcome(rows)
+                    if status != "unconfirmed" or saved[article] != "review":
+                        write_atomic(capture, html.encode("utf-8"))
                 except (WebDriverException, OSError, ValueError) as error:
                     run.record("failed", detail=run.failure(error, browser=browser))
                     continue
-                status, detail = capture_outcome(rows)
                 run.record(status, articles=len(rows["products"]), detail=detail)
     return int(bool(run.counts["failed"] or run.counts["unconfirmed"]))
 

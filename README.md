@@ -50,7 +50,17 @@ python data-collection/SACHS/main.py
 python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
 ```
 
-Git excludes collection outputs. Copy the `pages` and `images` folders from Arnott and AIC and the `results` folders from Bilstein, Miessler, FEBI, and SACHS back to the catalogue machine after collection. Copy the AIC JSONL file if you redirected the export. Copy Arnott's `.arnott-progress.json` to resume completed lookups on a different machine. Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses its separate distributor article list in `data-collection/voltage/articles.txt`.
+Git excludes collection outputs. Copy the supplier folders listed below back to the catalogue machine after collection.
+
+| Supplier | Files and folders |
+| --- | --- |
+| Arnott | `pages`, `images`, and `.arnott-progress.json` |
+| AIC | `pages`, `images`, and the JSONL file if redirected |
+| Bilstein and Miessler | `results`, `pages`, and `images` |
+| FEBI and SACHS | `results`, including its article captures and photos |
+| Voltage | `pages` and the exported `csv` folder |
+
+Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses the distributor's article numbers from `data-collection/voltage/articles.txt` and reuses saved pages that match those numbers.
 
 The collectors print live counts and an estimated time remaining to stderr. Each run prints the path to its timestamped JSON report in `results/diagnostics` or the `diagnostics` folder under a custom output directory. That folder also holds `collection.log` and, for browser failures, the latest saved HTML and screenshot.
 
