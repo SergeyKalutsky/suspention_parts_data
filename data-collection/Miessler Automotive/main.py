@@ -5,6 +5,7 @@ import binascii
 import json
 import re
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from time import sleep
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -19,7 +20,7 @@ from selenium.webdriver.support import expected_conditions as EC
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import ArticleStore, CollectionRun, write_atomic
+from collection_run import ArticleStore, CollectionRun, PHOTO_EXTENSIONS, webp_bytes, write_atomic
 
 
 ROOT = Path(__file__).resolve().parent
@@ -124,6 +125,9 @@ def parse_article(html, base_url, expected_number, root):
                 raise CatalogError(f"Invalid embedded image for article {number}") from error
             if not content:
                 raise CatalogError(f"Empty embedded image for article {number}")
+            if f".{ext}" in PHOTO_EXTENSIONS:
+                content = webp_bytes(BytesIO(content))
+                ext = "webp"
             path = Path("images") / f"article-{filename_key(number.upper())}.{ext}"
             write_atomic(root / path, content)
             image = {"path": path.as_posix()}

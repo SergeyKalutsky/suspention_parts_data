@@ -3,6 +3,7 @@ import json
 import re
 import sys
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
@@ -11,7 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import CollectionRun, write_atomic
+from collection_run import CollectionRun, has_content, webp_bytes, write_atomic
 
 
 ROOT = Path(__file__).resolve().parent
@@ -181,11 +182,17 @@ def image_path(stem, url):
     return Path("images") / stem / f"{fingerprint}{suffix if suffix in IMAGE_SUFFIXES else '.img'}"
 
 
-def image_records(stem, product):
-    return [
-        {"url": url, "path": image_path(stem, url).as_posix()}
-        for url in product["image_urls"] if not is_placeholder(url)
-    ]
+def image_records(stem, product, output):
+    records = []
+    for url in product["image_urls"]:
+        if is_placeholder(url):
+            continue
+        original = image_path(stem, url)
+        path = original.with_suffix(".webp")
+        if not has_content(output / path) and has_content(output / original):
+            path = original
+        records.append({"url": url, "path": path.as_posix()})
+    return records
 
 
 def has_image(output, record):
@@ -254,14 +261,14 @@ def collect_article(client, output, number, url, run):
 
 def save_product_photos(client, output, stem, product, on_error):
     original_urls = product["image_urls"]
-    expected_images = image_records(stem, product)
+    expected_images = image_records(stem, product, output)
     product["image_urls"] = [image["url"] for image in expected_images]
     available_images = []
     errors = []
     for image in expected_images:
         try:
             if not has_image(output, image):
-                write_atomic(output / image["path"], client.get_image(image["url"]))
+                write_atomic(output / image["path"], webp_bytes(BytesIO(client.get_image(image["url"]))))
         except (OSError, ValueError, requests.RequestException) as error:
             errors.append(on_error(image, error))
             continue
@@ -329,7 +336,7 @@ def main():
                 product = parse_product(html, url)
                 stem = article_stem(product["article_number"], url)
                 product["images"] = [
-                    record for record in image_records(stem, product) if has_image(args.output, record)
+                    record for record in image_records(stem, product, args.output) if has_image(args.output, record)
                 ]
                 save_article(args.output, stem, product, html)
                 write_json_line(product)

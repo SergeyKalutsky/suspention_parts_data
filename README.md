@@ -41,7 +41,7 @@ On the collection machine, install Chrome and the Python dependencies, then run 
 If you copy an individual supplier folder, include `data-collection/collection_run.py` in its parent directory.
 
 ```powershell
-python -m pip install selenium beautifulsoup4 requests
+python -m pip install selenium beautifulsoup4 requests Pillow
 python data-collection/Arnott/main.py
 python data-collection/Bilstein/main.py
 python 'data-collection/Miessler Automotive/main.py' --headless
@@ -78,6 +78,8 @@ python data-collection/backfill_images.py
 The script checks AIC, Arnott, FEBI, Miessler and SACHS captures for missing files. It uses saved photo URLs and can recover embedded Miessler photos from saved HTML. It also removes AIC's placeholder URL from old article JSON and updates photo fields in saved OEM results where applicable. A capture without a photo source needs new supplier evidence before a photo can be added.
 
 Pass one or more supplier names to limit the run, for example `python data-collection/backfill_images.py aic febi`. For a custom capture directory, use a single supplier with `--output PATH`.
+
+New product photo downloads use WebP at quality 82 with a maximum edge of 760 pixels. For older saved photos, run `python data-collection/compact_images.py` with the collectors stopped. It converts the photos, updates the article and OEM JSON paths, and removes the replaced image files. Pass `--output PATH` to convert a custom capture directory.
 
 Import a UTF-8 JSON Lines file with one observation per line:
 

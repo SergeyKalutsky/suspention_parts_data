@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import BytesIO
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -16,10 +17,30 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
-PHOTO_EXTENSIONS = {
-    "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png",
-    "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp",
+PHOTO_EXTENSIONS = {".avif", ".bmp", ".gif", ".img", ".jpeg", ".jpg", ".png", ".webp"}
+PHOTO_MAX_SIZE = 760
+PHOTO_QUALITY = 82
+COLLECTION_ROOT = Path(__file__).resolve().parent
+COLLECTION_OUTPUTS = {
+    "aic": COLLECTION_ROOT / "aic",
+    "arnott": COLLECTION_ROOT / "Arnott",
+    "febi": COLLECTION_ROOT / "FEBI" / "results",
+    "miessler": COLLECTION_ROOT / "Miessler Automotive",
+    "sachs": COLLECTION_ROOT / "SACHS" / "results",
 }
+
+
+def webp_bytes(source):
+    from PIL import Image, ImageOps
+
+    with Image.open(source) as image:
+        image = ImageOps.exif_transpose(image)
+        if image.mode not in {"RGB", "RGBA"}:
+            image = image.convert("RGBA" if "transparency" in image.info or "A" in image.getbands() else "RGB")
+        image.thumbnail((PHOTO_MAX_SIZE, PHOTO_MAX_SIZE), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.save(output, format="WEBP", quality=PHOTO_QUALITY, method=4)
+        return output.getvalue()
 
 
 def write_atomic(path, data):
@@ -55,8 +76,11 @@ def download_photo(root, url, *, relative=None):
         raise ValueError(f"Invalid photo URL {url}")
     if relative is None:
         stem = sha256(url.encode()).hexdigest()[:24]
+        relative = Path("images") / (stem + ".webp")
+        if has_content(root / relative):
+            return {"url": url, "path": relative.as_posix()}
         for path in (root / "images").glob(f"{stem}.*"):
-            if path.suffix in PHOTO_EXTENSIONS.values() and has_content(path):
+            if path.suffix.lower() in PHOTO_EXTENSIONS and has_content(path):
                 return {"url": url, "path": path.relative_to(root).as_posix()}
     elif has_content(root / relative):
         return {"url": url, "path": relative.as_posix()}
@@ -66,11 +90,8 @@ def download_photo(root, url, *, relative=None):
         data = response.read()
     if not data or not content_type.startswith("image/"):
         raise ValueError(f"Unexpected photo response from {url}")
-    if relative is None:
-        extension = PHOTO_EXTENSIONS.get(content_type)
-        if extension is None:
-            raise ValueError(f"Unexpected photo response from {url}")
-        relative = Path("images") / (stem + extension)
+    if relative.suffix.lower() == ".webp":
+        data = webp_bytes(BytesIO(data))
     write_atomic(root / relative, data)
     return {"url": url, "path": relative.as_posix()}
 

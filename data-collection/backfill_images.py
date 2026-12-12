@@ -10,17 +10,9 @@ from pathlib import Path
 import requests
 
 from aic import main as aic
-from collection_run import ArticleStore, download_photo, has_content, write_json
+from collection_run import COLLECTION_OUTPUTS, ArticleStore, download_photo, has_content, write_json
 
 
-ROOT = Path(__file__).resolve().parent
-OUTPUTS = {
-    "aic": ROOT / "aic",
-    "arnott": ROOT / "Arnott",
-    "febi": ROOT / "FEBI" / "results",
-    "miessler": ROOT / "Miessler Automotive",
-    "sachs": ROOT / "SACHS" / "results",
-}
 PHOTO_FIELDS = ("image_urls", "images", "image")
 
 
@@ -35,7 +27,7 @@ def restore_aic(root, path, article, client, dry_run):
     urls = article["image_urls"]
     if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
         raise ValueError("Invalid AIC photo URLs")
-    records = aic.image_records(path.stem, article)
+    records = aic.image_records(path.stem, article, root)
     if not dry_run:
         errors = aic.save_product_photos(
             client, root, path.stem, article, lambda image, error: f"{image['url']} | {error}",
@@ -52,7 +44,7 @@ def restore_arnott(root, path, article, dry_run):
     photo = article["images"]
     if photo is None:
         return "no photo"
-    if photo.get("path") != f"images/{path.stem}.jpg" or not photo.get("url"):
+    if photo.get("path") not in {f"images/{path.stem}.jpg", f"images/{path.stem}.webp"} or not photo.get("url"):
         raise ValueError("Invalid Arnott photo record")
     if not dry_run:
         download_photo(root, photo["url"], relative=Path(photo["path"]))
@@ -160,8 +152,8 @@ def main():
     parser.add_argument("--output", type=Path, help="custom capture output root for one brand")
     parser.add_argument("--dry-run", action="store_true", help="audit files without changing or downloading them")
     args = parser.parse_args()
-    brands = dict.fromkeys(brand.lower() for brand in args.brands) if args.brands else OUTPUTS
-    if unknown := brands.keys() - OUTPUTS.keys():
+    brands = dict.fromkeys(brand.lower() for brand in args.brands) if args.brands else COLLECTION_OUTPUTS
+    if unknown := brands.keys() - COLLECTION_OUTPUTS.keys():
         parser.error(f"unknown brand(s): {', '.join(sorted(unknown))}")
     if args.output is not None and len(brands) != 1:
         parser.error("--output requires one brand")
@@ -170,7 +162,7 @@ def main():
 
     with requests.Session() as session:
         client = aic.CatalogueClient(session)
-        results = [backfill(brand, args.output or OUTPUTS[brand], client, args.dry_run) for brand in brands]
+        results = [backfill(brand, args.output or COLLECTION_OUTPUTS[brand], client, args.dry_run) for brand in brands]
     return int(not all(results))
 
 

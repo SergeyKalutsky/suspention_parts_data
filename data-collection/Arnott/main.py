@@ -49,7 +49,7 @@ def get_image(driver, number):
     if not url:
         return None
 
-    return {"url": url, "path": f"images/{number}.jpg"}
+    return {"url": url, "path": f"images/{number}.webp"}
 
 
 def save_image(image):
@@ -66,7 +66,8 @@ def valid_capture(path, data):
         return False
     image = data["images"]
     return image is None or (
-        isinstance(image, dict) and image.get("url") and image.get("path") == f"images/{path.stem}.jpg"
+        isinstance(image, dict) and image.get("url")
+        and image.get("path") in {f"images/{path.stem}.jpg", f"images/{path.stem}.webp"}
     )
 
 
