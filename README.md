@@ -50,6 +50,8 @@ python data-collection/SACHS/main.py
 python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
 ```
 
+Miessler reads the `oems.txt` beside its script by default. Pass `--oems FILE` for another queue or repeat `--oem NUMBER` for individual lookups.
+
 Git excludes collection outputs. Copy the supplier folders listed below back to the catalogue machine after collection.
 
 | Supplier | Files and folders |

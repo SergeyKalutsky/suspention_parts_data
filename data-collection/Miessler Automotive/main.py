@@ -7,7 +7,7 @@ import re
 from hashlib import sha256
 from pathlib import Path
 from time import sleep
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from selenium import webdriver
@@ -24,10 +24,9 @@ from collection_run import ArticleStore, CollectionRun, write_atomic
 
 ROOT = Path(__file__).resolve().parent
 CATALOG_URL = "https://web1.carparts-cat.com/default.aspx"
-SEARCH_QUERY = (
-    "14=4&230=28&1271=71&1272=45c4d36b-1aec-4eeb-b7bc-4c586e63b92b"
-    "&10=A87C4ABC51A944D6A768884E9CCD1D77370001&12=2192"
-)
+CATALOG_HOME = f"{CATALOG_URL}?11=370&14=4"
+PARTS_INPUT = (By.ID, "tp_articlesearch_txt_articleSearch")
+PARTS_BUTTON = (By.ID, "tp_articlesearch_articleSearch_imgBtn")
 RESULT_LINKS = (By.CSS_SELECTOR, 'a[title="Part Number"]')
 DETAIL_ROWS = (By.CSS_SELECTOR, "#ad_tbl_main_allg_info tr.ad_artlist_row")
 NO_PRODUCTS = "No products were found which correspond to the search word"
@@ -145,10 +144,25 @@ def parse_article(html, base_url, expected_number, root):
 
 
 def collect_oem(driver, oem, root):
-    query = urlencode({"1116": oem, "txt_articleSearch": oem})
-    search_url = f"{CATALOG_URL}?{SEARCH_QUERY}&{query}"
-    driver.get(search_url)
     wait = WebDriverWait(driver, 15, ignored_exceptions=(StaleElementReferenceException,))
+    if not driver.find_elements(*PARTS_INPUT):
+        driver.get(CATALOG_HOME)
+    search_input = wait.until(
+        EC.element_to_be_clickable(PARTS_INPUT), "Miessler Parts lookup field did not become available",
+    )
+    search_input.clear()
+    search_input.send_keys(oem)
+    wait.until(
+        EC.element_to_be_clickable(PARTS_BUTTON), "Miessler Parts lookup button did not become available",
+    ).click()
+    wait.until(EC.staleness_of(search_input), f"Miessler did not open a new search page for OEM {oem}")
+
+    def submitted_search(browser):
+        url = browser.current_url
+        terms = parse_qs(urlsplit(url).query).get("1116", [])
+        return url if [term.casefold() for term in terms] == [oem.casefold()] else False
+
+    search_url = wait.until(submitted_search, f"Miessler did not confirm the submitted OEM {oem} in the results URL")
 
     def search_result(browser):
         links = [
@@ -227,10 +241,11 @@ def close_browser(driver):
             pass
 
 
-def main(root=ROOT, *, only_oems=None, headless=False):
+def main(root=ROOT, *, only_oems=None, oems_path=None, headless=False):
     numbers = only_oems
     if numbers is None:
-        numbers = (root / "oems.txt").read_text(encoding="utf-8-sig").splitlines()
+        queue = oems_path if oems_path is not None else root / "oems.txt"
+        numbers = queue.read_text(encoding="utf-8-sig").splitlines()
     oems = {}
     duplicates = 0
     for line in numbers:
@@ -260,7 +275,8 @@ def main(root=ROOT, *, only_oems=None, headless=False):
                             options = Options()
                             options.add_argument("--start-maximized")
                             if headless:
-                                options.add_argument("--headless")
+                                options.add_argument("--headless=new")
+                                options.add_argument("--window-size=1440,1000")
                             driver = webdriver.Chrome(options=options)
                             driver.set_page_load_timeout(30)
                         result = collect_oem(driver, oem, root)
@@ -285,14 +301,19 @@ def main(root=ROOT, *, only_oems=None, headless=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Collect Miessler Automotive catalog results by OE number.")
-    parser.add_argument("--oem", action="append", metavar="NUMBER",
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--oem", action="append", metavar="NUMBER",
                         help="Search this OE number instead of the queue. Repeat for multiple numbers.")
+    inputs.add_argument("--oems", type=Path, metavar="FILE",
+                        help="Read one OE number per line from a UTF-8 file (default: oems.txt beside this script).")
     parser.add_argument("--headless", action="store_true", help="Run Chrome without a visible window.")
     args = parser.parse_args()
     if args.oem and any(not oem.strip() for oem in args.oem):
         parser.error("--oem requires a non-blank number")
+    if args.oem and any(oem.strip().lower().endswith(".txt") for oem in args.oem):
+        parser.error("--oem takes one OE number. Use --oems FILE for a queue file.")
     try:
-        raise SystemExit(main(only_oems=args.oem, headless=args.headless))
+        raise SystemExit(main(only_oems=args.oem, oems_path=args.oems, headless=args.headless))
     except KeyboardInterrupt:
         raise SystemExit(130)
     except OSError as error:
