@@ -2,7 +2,9 @@ import argparse
 import json
 import re
 import sys
+from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 
@@ -16,6 +18,7 @@ from collection_run import CollectionRun
 ROOT = Path(__file__).resolve().parent
 CATALOGUE = "https://www.aic-germany.de/en/product-catalogue"
 RESULT_RANGE = re.compile(r"Results\s+(\d+)\s*-\s*(\d+)\s+of\s+(\d+)")
+IMAGE_SUFFIXES = {".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp"}
 
 
 def element_text(element):
@@ -119,11 +122,23 @@ class CatalogueClient:
         self.session.headers["User-Agent"] = "GS-AIC-Catalogue-Parser/1.0"
         self.next_request = 0
 
-    def get(self, url, params=None):
+    def request(self, url, params=None):
         sleep(max(0, self.next_request - monotonic()))
-        response = self.session.get(url, params=params, timeout=30)
-        self.next_request = monotonic() + 1
+        try:
+            response = self.session.get(url, params=params, timeout=30)
+        finally:
+            self.next_request = monotonic() + 1
         response.raise_for_status()
+        return response
+
+    def get(self, url, params=None):
+        return self.request(url, params).content
+
+    def get_image(self, url):
+        response = self.request(url)
+        content_type = response.headers.get("Content-Type", "").lower()
+        if not content_type.startswith("image/") or not response.content:
+            raise ValueError(f"AIC image response contained {content_type or 'no content type'}")
         return response.content
 
     def search(self, query, limit):
@@ -150,37 +165,146 @@ class CatalogueClient:
                 return
 
 
-def collect(client, queries, limit, run):
-    products = {}
+def article_stem(number, url):
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", number):
+        return number
+    return f"~{urlsplit(url).path.rsplit('/', 1)[-1]}"
+
+
+def image_path(stem, url):
+    suffix = Path(urlsplit(url).path).suffix.lower()
+    fingerprint = sha256(url.encode("utf-8")).hexdigest()[:16]
+    return Path("images") / stem / f"{fingerprint}{suffix if suffix in IMAGE_SUFFIXES else '.img'}"
+
+
+def write_atomic(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+            temporary = Path(file.name)
+            file.write(content)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def image_records(stem, product):
+    return [{"url": url, "path": image_path(stem, url).as_posix()} for url in product["image_urls"]]
+
+
+def has_image(output, record):
+    path = output / record["path"]
+    return path.is_file() and path.stat().st_size > 0
+
+
+def read_saved_article(output, stem, number, url):
+    path = output / "pages" / f"{stem}.json"
+    try:
+        product = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(product, dict) or product.get("article_number") != number or product.get("source_url") != url:
+            return None
+        if not product.get("name") or not all(
+            isinstance(product.get(key), list)
+            for key in ("specifications", "oe_references", "applications", "image_urls")
+        ):
+            return None
+        if not all(isinstance(url, str) for url in product["image_urls"]):
+            return None
+        if not path.with_suffix(".html").stat().st_size:
+            return None
+    except (OSError, ValueError):
+        return None
+    return product
+
+
+def save_article_json(output, stem, product):
+    data = json.dumps(product, ensure_ascii=False, indent=4) + "\n"
+    write_atomic(output / "pages" / f"{stem}.json", data.encode("utf-8"))
+
+
+def save_article(output, stem, product, html):
+    write_atomic(output / "pages" / f"{stem}.html", html)
+    save_article_json(output, stem, product)
+
+
+def collect_article(client, output, number, url, run):
+    stem = article_stem(number, url)
+    product = read_saved_article(output, stem, number, url)
+    if product is None:
+        run.note(f"  {number} reading article")
+        html = client.get(url)
+        product = parse_product(html, url)
+        if product["article_number"] != number:
+            raise ValueError(f"AIC detail showed article {product['article_number']}")
+        product["images"] = []
+        save_article(output, stem, product, html)
+        reused = False
+    else:
+        reused = True
+
+    expected_images = image_records(stem, product)
+    if reused and product.get("images") == expected_images and all(has_image(output, image) for image in expected_images):
+        return product, True, []
+
+    available_images = []
+    errors = []
+    for image in expected_images:
+        try:
+            if not has_image(output, image):
+                write_atomic(output / image["path"], client.get_image(image["url"]))
+        except (OSError, ValueError, requests.RequestException) as error:
+            errors.append(run.failure(error, context=f"downloading photo for article {number} at {image['url']}"))
+            continue
+        available_images.append(image)
+    if product.get("images") != available_images:
+        product["images"] = available_images
+        save_article_json(output, stem, product)
+    run.note(
+        f"  {number} saved with {len(product['specifications'])} specifications, "
+        f"{len(product['oe_references'])} OE references, {len(product['applications'])} applications, "
+        f"and {len(product['images'])}/{len(product['image_urls'])} photos"
+    )
+    return product, reused, errors
+
+
+def collect(client, queries, limit, output, run):
+    emitted = set()
     for query in queries:
         run.begin(query)
-        found = {}
-        context = "searching catalogue"
+        found = saved = reused = 0
+        errors = []
         try:
             for expected_number, url in client.search(query, limit):
-                context = f"reading article {expected_number} at {url}"
-                product = products.get(url)
-                if product is None:
-                    product = parse_product(client.get(url), url)
-                if product["article_number"] != expected_number:
-                    raise ValueError(f"AIC detail showed article {product['article_number']}")
-                found[url] = product
-                context = "reading search results"
+                found += 1
+                try:
+                    product, existing, image_errors = collect_article(client, output, expected_number, url, run)
+                except (OSError, ValueError, requests.RequestException) as error:
+                    errors.append(run.failure(error, context=f"reading article {expected_number} at {url}"))
+                    continue
+                reused += existing
+                saved += not existing
+                errors.extend(image_errors)
+                if url not in emitted:
+                    emitted.add(url)
+                    yield product
         except (ValueError, requests.RequestException) as error:
-            run.record("failed", detail=run.failure(error, context=context))
-            continue
-        already_saved = len(found.keys() & products.keys())
-        products.update(found)
-        run.record("matched" if found else "no_match",
-                   articles=len(found) - already_saved, articles_skipped=already_saved)
-    return products.values()
+            errors.append(run.failure(error, context="reading search results"))
+        status = "matched" if found else "no_match"
+        detail = ""
+        if errors:
+            status = "failed"
+            detail = f"{len(errors)} error(s). First error: {errors[0]}"
+        run.record(status, articles=saved, articles_skipped=reused, detail=detail)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Export AIC product details as UTF-8 JSON Lines.")
+    parser = argparse.ArgumentParser(description="Save AIC article data and export UTF-8 JSON Lines.")
     parser.add_argument("query", nargs="*", help="AIC article number or OE number to look up")
     parser.add_argument("--oems", type=Path, help="UTF-8 text file with one OE number per line")
     parser.add_argument("--limit", type=int, help="maximum number of results per lookup")
+    parser.add_argument("--output", type=Path, default=ROOT, help="directory for pages, images and diagnostics")
     parser.add_argument("--html", type=Path, help="parse one saved product detail page offline")
     parser.add_argument("--source-url", help="original AIC detail URL for the saved HTML")
     args = parser.parse_args()
@@ -195,9 +319,17 @@ def main():
     try:
         failed = False
         if args.html:
-            with CollectionRun(ROOT / "results", "AIC", [str(args.html)], unit="capture") as run:
+            with CollectionRun(args.output / "results", "AIC", [str(args.html)], unit="capture") as run:
                 run.begin(str(args.html))
-                products = [parse_product(args.html.read_bytes(), detail_url(args.source_url))]
+                url = detail_url(args.source_url)
+                html = args.html.read_bytes()
+                product = parse_product(html, url)
+                stem = article_stem(product["article_number"], url)
+                product["images"] = [
+                    record for record in image_records(stem, product) if has_image(args.output, record)
+                ]
+                save_article(args.output, stem, product, html)
+                write_json_line(product)
                 run.record("matched", articles=1)
         else:
             queries = args.query
@@ -212,16 +344,20 @@ def main():
                 queries = list(unique.values())
             if not queries or any(not query.strip() for query in queries):
                 raise ValueError("Provide at least one nonempty OE or article number")
-            with CollectionRun(ROOT / "results", "AIC", queries, duplicates=duplicates, unit="query") as run:
+            with CollectionRun(args.output / "results", "AIC", queries, duplicates=duplicates, unit="query") as run:
                 with requests.Session() as session:
-                    products = collect(CatalogueClient(session), queries, args.limit, run)
+                    for product in collect(CatalogueClient(session), queries, args.limit, args.output, run):
+                        write_json_line(product)
                 failed = bool(run.counts["failed"])
-        for product in products:
-            line = json.dumps(product, ensure_ascii=False) + "\n"
-            sys.stdout.buffer.write(line.encode("utf-8"))
     except (OSError, ValueError, requests.RequestException) as error:
         parser.exit(1, f"AIC parser: {error}\n")
     return int(failed)
+
+
+def write_json_line(product):
+    line = json.dumps(product, ensure_ascii=False) + "\n"
+    sys.stdout.buffer.write(line.encode("utf-8"))
+    sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":
