@@ -68,6 +68,17 @@ The collectors print live counts and an estimated time remaining to stderr. Each
 
 Use the report's `results` for a second pass. Retry `failed` and `unconfirmed` entries first, along with any `interrupted` or `not_attempted` work. Inspect `review` entries for candidate matches. A `no_match` outcome means the supplier lookup completed without finding a matching product. Each run has its own report, so resumed runs preserve earlier findings.
 
+### Restore product photos from saved captures
+
+```powershell
+python data-collection/backfill_images.py --dry-run
+python data-collection/backfill_images.py
+```
+
+The script checks AIC, Arnott, FEBI, Miessler and SACHS captures for missing files. It uses saved photo URLs and can recover embedded Miessler photos from saved HTML. It also removes AIC's placeholder URL from old article JSON and updates photo fields in saved OEM results where applicable. A capture without a photo source needs new supplier evidence before a photo can be added.
+
+Pass one or more supplier names to limit the run, for example `python data-collection/backfill_images.py aic febi`. For a custom capture directory, use a single supplier with `--output PATH`.
+
 Import a UTF-8 JSON Lines file with one observation per line:
 
 ```powershell

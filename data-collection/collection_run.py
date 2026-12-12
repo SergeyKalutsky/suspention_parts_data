@@ -49,21 +49,28 @@ def has_content(path):
         return False
 
 
-def download_photo(root, url):
+def download_photo(root, url, *, relative=None):
     source = urlsplit(url)
     if source.scheme not in {"https", "http"} or not source.netloc:
         raise ValueError(f"Invalid photo URL {url}")
-    stem = sha256(url.encode()).hexdigest()[:24]
-    for path in (root / "images").glob(f"{stem}.*"):
-        if path.suffix in PHOTO_EXTENSIONS.values() and has_content(path):
-            return {"url": url, "path": path.relative_to(root).as_posix()}
+    if relative is None:
+        stem = sha256(url.encode()).hexdigest()[:24]
+        for path in (root / "images").glob(f"{stem}.*"):
+            if path.suffix in PHOTO_EXTENSIONS.values() and has_content(path):
+                return {"url": url, "path": path.relative_to(root).as_posix()}
+    elif has_content(root / relative):
+        return {"url": url, "path": relative.as_posix()}
     request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urlopen(request, timeout=30) as response:
-        extension = PHOTO_EXTENSIONS.get(response.headers.get_content_type())
+        content_type = response.headers.get_content_type()
         data = response.read()
-        if extension is None or not data:
+    if not data or not content_type.startswith("image/"):
+        raise ValueError(f"Unexpected photo response from {url}")
+    if relative is None:
+        extension = PHOTO_EXTENSIONS.get(content_type)
+        if extension is None:
             raise ValueError(f"Unexpected photo response from {url}")
-    relative = Path("images") / (stem + extension)
+        relative = Path("images") / (stem + extension)
     write_atomic(root / relative, data)
     return {"url": url, "path": relative.as_posix()}
 

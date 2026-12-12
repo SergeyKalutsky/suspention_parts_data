@@ -84,6 +84,10 @@ def table_rows(table, columns, headers=None):
     return rows
 
 
+def is_placeholder(url):
+    return urlsplit(url).path.lower() == "/images/catalog/platzhalter.png"
+
+
 def parse_product(html, source_url):
     page = BeautifulSoup(html, "html.parser")
     product = page.select_one(".aic-catalog.catalog-item")
@@ -111,6 +115,7 @@ def parse_product(html, source_url):
         ),
         "image_urls": list(dict.fromkeys(
             urljoin(source_url, img["src"]) for img in product.select(".aic_imagecont img[src]")
+            if not is_placeholder(img["src"])
         )),
     }
 
@@ -177,7 +182,10 @@ def image_path(stem, url):
 
 
 def image_records(stem, product):
-    return [{"url": url, "path": image_path(stem, url).as_posix()} for url in product["image_urls"]]
+    return [
+        {"url": url, "path": image_path(stem, url).as_posix()}
+        for url in product["image_urls"] if not is_placeholder(url)
+    ]
 
 
 def has_image(output, record):
@@ -230,10 +238,24 @@ def collect_article(client, output, number, url, run):
     else:
         reused = True
 
-    expected_images = image_records(stem, product)
-    if reused and product.get("images") == expected_images and all(has_image(output, image) for image in expected_images):
-        return product, True, []
+    def report_error(image, error):
+        return run.failure(error, context=f"downloading photo for article {number} at {image['url']}")
 
+    errors = save_product_photos(client, output, stem, product, report_error)
+    if reused and not errors:
+        return product, True, []
+    run.note(
+        f"  {number} saved with {len(product['specifications'])} specifications, "
+        f"{len(product['oe_references'])} OE references, {len(product['applications'])} applications, "
+        f"and {len(product['images'])}/{len(product['image_urls'])} photos"
+    )
+    return product, reused, errors
+
+
+def save_product_photos(client, output, stem, product, on_error):
+    original_urls = product["image_urls"]
+    expected_images = image_records(stem, product)
+    product["image_urls"] = [image["url"] for image in expected_images]
     available_images = []
     errors = []
     for image in expected_images:
@@ -241,18 +263,13 @@ def collect_article(client, output, number, url, run):
             if not has_image(output, image):
                 write_atomic(output / image["path"], client.get_image(image["url"]))
         except (OSError, ValueError, requests.RequestException) as error:
-            errors.append(run.failure(error, context=f"downloading photo for article {number} at {image['url']}"))
+            errors.append(on_error(image, error))
             continue
         available_images.append(image)
-    if product.get("images") != available_images:
+    if product.get("images") != available_images or original_urls != product["image_urls"]:
         product["images"] = available_images
         save_article_json(output, stem, product)
-    run.note(
-        f"  {number} saved with {len(product['specifications'])} specifications, "
-        f"{len(product['oe_references'])} OE references, {len(product['applications'])} applications, "
-        f"and {len(product['images'])}/{len(product['image_urls'])} photos"
-    )
-    return product, reused, errors
+    return errors
 
 
 def collect(client, queries, limit, output, run):

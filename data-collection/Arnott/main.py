@@ -6,7 +6,6 @@ from collections import Counter
 from pathlib import Path
 from time import monotonic, sleep
 
-import requests
 from selenium import webdriver
 from selenium.common.exceptions import (
     ElementClickInterceptedException,
@@ -21,7 +20,7 @@ from selenium.webdriver.support import expected_conditions as EC
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collection_run import CollectionRun, has_content, write_atomic, write_json
+from collection_run import CollectionRun, download_photo, has_content, write_atomic, write_json
 
 
 HOME_URL = "https://web.tecalliance.net/arnott/en/home"
@@ -54,15 +53,8 @@ def get_image(driver, number):
 
 
 def save_image(image):
-    if image is None:
-        return
-    path = ROOT / image["path"]
-    if not has_content(path):
-        response = requests.get(image["url"], timeout=30)
-        response.raise_for_status()
-        if not response.content or not response.headers.get("Content-Type", "").lower().startswith("image/"):
-            raise ValueError(f"Unexpected Arnott image response for {image['url']}")
-        write_atomic(path, response.content)
+    if image is not None:
+        download_photo(ROOT, image["url"], relative=Path(image["path"]))
 
 
 def valid_capture(path, data):
