@@ -17,6 +17,10 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import CollectionRun
+
+
 ROOT = Path(__file__).resolve().parent
 SITE = "https://partsfinder.bilsteingroup.com"
 SEARCH = f"{SITE}/en/search"
@@ -35,11 +39,14 @@ def element_text(element):
 
 def read_oems(path):
     oems = {}
+    duplicates = 0
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         number = line.strip()
         if number:
-            oems.setdefault("".join(number.upper().split()), number)
-    return oems
+            key = "".join(number.upper().split())
+            duplicates += key in oems
+            oems.setdefault(key, number)
+    return oems, duplicates
 
 
 def result_path(directory, key):
@@ -258,48 +265,47 @@ def main():
     parser.add_argument("--oems", type=Path, default=ROOT / "oems.txt", help="OEM list (default: beside the script)")
     parser.add_argument("--output", type=Path, default=ROOT / "results", help="directory for per-OEM JSON files")
     args = parser.parse_args()
-    oems = read_oems(args.oems)
+    oems, duplicates = read_oems(args.oems)
     if not oems:
         parser.error(f"{args.oems} does not contain any OEM numbers")
 
     pending = [(key, oem, result_path(args.output, key)) for key, oem in oems.items()]
     pending = [(key, oem, path) for key, oem, path in pending if not completed(path, key)]
-    print(f"{len(oems) - len(pending)}/{len(oems)} OEMs already complete.", flush=True)
-    if not pending:
-        return 0
-
-    args.output.mkdir(parents=True, exist_ok=True)
-    options = Options()
-    options.add_argument("--headless=new")
-    options.add_argument("--window-size=1440,1000")
-    failed = 0
-    article_cache = {}
-    with webdriver.Chrome(options=options) as browser:
-        browser.set_page_load_timeout(30)
-        catalogue = Catalogue(browser)
-        for key, oem, path in pending:
-            try:
-                search_url, links = catalogue.find_articles(key)
-                articles = []
-                for number, url in links.items():
-                    if number not in article_cache:
-                        article_cache[number] = catalogue.collect_article(number, url)
-                    articles.append(article_cache[number])
-            except (WebDriverException, CatalogueError) as error:
-                failed += 1
-                reason = error.msg if isinstance(error, WebDriverException) else str(error)
-                reason = (reason or "").strip().split("\n", 1)[0] or type(error).__name__
-                print(f"{oem}: pending. {reason}", file=sys.stderr, flush=True)
-                continue
-            save_result(path, {
-                "oem": oem,
-                "oem_key": key,
-                "search_url": search_url,
-                "status": "matched" if articles else "no_match",
-                "articles": articles,
-            })
-            print(f"{oem}: saved {len(articles)} FEBI article(s).", flush=True)
-    return int(bool(failed))
+    with CollectionRun(args.output, "FEBI", [oem for _, oem, _ in pending],
+                       skipped=len(oems) - len(pending), duplicates=duplicates) as run:
+        if not pending:
+            return 0
+        options = Options()
+        options.add_argument("--headless=new")
+        options.add_argument("--window-size=1440,1000")
+        article_cache = {}
+        with webdriver.Chrome(options=options) as browser:
+            browser.set_page_load_timeout(30)
+            catalogue = Catalogue(browser)
+            for key, oem, path in pending:
+                run.begin(oem)
+                stage = "searching catalogue"
+                try:
+                    search_url, links = catalogue.find_articles(key)
+                    articles = []
+                    for number, url in links.items():
+                        if number not in article_cache:
+                            stage = f"reading article {number}"
+                            article_cache[number] = catalogue.collect_article(number, url)
+                        articles.append(article_cache[number])
+                except (WebDriverException, CatalogueError) as error:
+                    detail = run.failure(error, browser=browser, context=stage)
+                    run.record("failed", detail=detail)
+                    continue
+                save_result(path, {
+                    "oem": oem,
+                    "oem_key": key,
+                    "search_url": search_url,
+                    "status": "matched" if articles else "no_match",
+                    "articles": articles,
+                })
+                run.record("matched" if articles else "no_match", articles=len(articles))
+    return int(bool(run.counts["failed"]))
 
 
 if __name__ == "__main__":

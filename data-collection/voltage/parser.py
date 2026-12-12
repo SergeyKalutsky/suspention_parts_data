@@ -16,6 +16,9 @@ from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import CollectionRun
+
 
 HERE = Path(__file__).resolve().parent
 SITE = "https://voltag.ru/"
@@ -380,24 +383,40 @@ def main():
     rows = {name: [] for name in COLUMNS}
     embedded = {}
     paths = dict.fromkeys(path.resolve() for path in paths)
+    try:
+        with CollectionRun(args.output_dir, "Voltage export", map(str, paths), unit="capture") as run:
+            return export_captures(args, paths, scanned_directories, rows, embedded, run)
+    except (OSError, csv.Error, ValueError) as exc:
+        parser.error(str(exc))
+
+
+def capture_outcome(rows):
+    if any(row[2] == "match" for row in rows["capture_audit"]):
+        return "matched", ""
+    if rows["products"]:
+        return "review", "Captured a different article"
+    return "unconfirmed", "Capture contained no recognizable product"
+
+
+def export_captures(args, paths, scanned_directories, rows, embedded, run):
     for path in paths:
+        run.begin(str(path))
         try:
             extracted, images = extract(path)
         except (OSError, ValueError) as exc:
             rows["capture_audit"].append((path.stem.upper(), "", "parse_error", str(exc), str(path), ""))
-            print(f"{path}: {exc}", file=sys.stderr)
+            run.record("failed", detail=run.failure(exc))
             continue
         for name in rows:
             rows[name].extend(extracted[name])
         needed = {row[4] for row in extracted["images"]}
         embedded.update((url, data) for url, data in images.items() if url in needed)
+        status, detail = capture_outcome(extracted)
+        run.record(status, articles=len(extracted["products"]), detail=detail)
     articles = {row[0] for row in rows["products"]}
     print(f"Read {len(paths)} captures with {len(articles)} distinct Voltage product articles")
-    try:
-        append_csvs(args.output_dir, rows, scanned_directories)
-        complete = collect_images(args.output_dir, rows["images"], embedded, args.offline)
-    except (OSError, csv.Error, ValueError) as exc:
-        parser.error(str(exc))
+    append_csvs(args.output_dir, rows, scanned_directories)
+    complete = collect_images(args.output_dir, rows["images"], embedded, args.offline)
     parse_errors = any(row[2] == "parse_error" for row in rows["capture_audit"])
     return int(parse_errors or not articles or (not args.offline and not complete))
 

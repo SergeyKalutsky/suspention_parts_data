@@ -9,7 +9,11 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import CollectionRun
 
+
+ROOT = Path(__file__).resolve().parent
 CATALOGUE = "https://www.aic-germany.de/en/product-catalogue"
 RESULT_RANGE = re.compile(r"Results\s+(\d+)\s*-\s*(\d+)\s+of\s+(\d+)")
 
@@ -146,21 +150,29 @@ class CatalogueClient:
                 return
 
 
-def collect(client, queries, limit):
+def collect(client, queries, limit, run):
     products = {}
     for query in queries:
-        matched = False
-        for expected_number, url in client.search(query, limit):
-            matched = True
-            if url not in products:
-                products[url] = parse_product(client.get(url), url)
-            actual_number = products[url]["article_number"]
-            if actual_number != expected_number:
-                raise ValueError(
-                    f"AIC search listed {expected_number}, but {url} showed {actual_number}"
-                )
-        if not matched:
-            print(f"No AIC results for {query!r}", file=sys.stderr)
+        run.begin(query)
+        found = {}
+        context = "searching catalogue"
+        try:
+            for expected_number, url in client.search(query, limit):
+                context = f"reading article {expected_number} at {url}"
+                product = products.get(url)
+                if product is None:
+                    product = parse_product(client.get(url), url)
+                if product["article_number"] != expected_number:
+                    raise ValueError(f"AIC detail showed article {product['article_number']}")
+                found[url] = product
+                context = "reading search results"
+        except (ValueError, requests.RequestException) as error:
+            run.record("failed", detail=run.failure(error, context=context))
+            continue
+        already_saved = len(found.keys() & products.keys())
+        products.update(found)
+        run.record("matched" if found else "no_match",
+                   articles=len(found) - already_saved, articles_skipped=already_saved)
     return products.values()
 
 
@@ -181,26 +193,36 @@ def main():
         parser.error("--limit must be positive")
 
     try:
+        failed = False
         if args.html:
-            products = [parse_product(args.html.read_bytes(), detail_url(args.source_url))]
+            with CollectionRun(ROOT / "results", "AIC", [str(args.html)], unit="capture") as run:
+                run.begin(str(args.html))
+                products = [parse_product(args.html.read_bytes(), detail_url(args.source_url))]
+                run.record("matched", articles=1)
         else:
             queries = args.query
+            duplicates = 0
             if args.oems:
                 unique = {}
                 for line in args.oems.read_text(encoding="utf-8-sig").splitlines():
                     if query := line.strip():
-                        unique.setdefault("".join(query.upper().split()), query)
+                        key = "".join(query.upper().split())
+                        duplicates += key in unique
+                        unique.setdefault(key, query)
                 queries = list(unique.values())
             if not queries or any(not query.strip() for query in queries):
                 raise ValueError("Provide at least one nonempty OE or article number")
-            with requests.Session() as session:
-                products = collect(CatalogueClient(session), queries, args.limit)
+            with CollectionRun(ROOT / "results", "AIC", queries, duplicates=duplicates, unit="query") as run:
+                with requests.Session() as session:
+                    products = collect(CatalogueClient(session), queries, args.limit, run)
+                failed = bool(run.counts["failed"])
         for product in products:
             line = json.dumps(product, ensure_ascii=False) + "\n"
             sys.stdout.buffer.write(line.encode("utf-8"))
     except (OSError, ValueError, requests.RequestException) as error:
         parser.exit(1, f"AIC parser: {error}\n")
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

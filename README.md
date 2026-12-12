@@ -38,6 +38,7 @@ Use the [SACHS parser](data-collection/SACHS/README.md) for OEM number lookups i
 The `oems.txt` files are ready to copy with the parsers. They contain existing eligible OE numbers for GS articles without an aftermarket cross-reference. The queues put one number per GS article ahead of its alternate numbers, preferring confirmed references and references supported by more sources. SACHS covers the strut queue. Bilstein covers struts, air springs, and compressors. Arnott, Miessler, AIC, and FEBI cover all four part types.
 
 On the collection machine, install Chrome and the Python dependencies, then run the desired collectors from the project directory in PowerShell. Use PowerShell 7 for the AIC JSONL redirection.
+If you copy an individual supplier folder, include `data-collection/collection_run.py` in its parent directory.
 
 ```powershell
 python -m pip install selenium beautifulsoup4 requests
@@ -50,6 +51,10 @@ python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-par
 ```
 
 Git excludes collection outputs. Copy Arnott's `pages` and `images` folders, the `results` folders from Bilstein, Miessler, FEBI, and SACHS, and the AIC JSONL file back to the catalogue machine after collection. Copy Arnott's `.arnott-progress.json` to resume completed lookups on a different machine. Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses its separate distributor article list in `data-collection/voltage/articles.txt`.
+
+The collectors print live counts and an estimated time remaining to stderr. Each run prints the path to its timestamped JSON report in `results/diagnostics` or the `diagnostics` folder under a custom output directory. That folder also holds `collection.log` and, for browser failures, the latest saved HTML and screenshot.
+
+Use the report's `results` for a second pass. Retry `failed` and `unconfirmed` entries first, along with any `interrupted` or `not_attempted` work. Inspect `review` entries for candidate matches. A `no_match` outcome means the supplier lookup completed without finding a matching product. Each run has its own report, so resumed runs preserve earlier findings.
 
 Import a UTF-8 JSON Lines file with one observation per line:
 

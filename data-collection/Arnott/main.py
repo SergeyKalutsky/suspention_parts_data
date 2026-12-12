@@ -1,21 +1,37 @@
 import json
+import logging
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from time import monotonic, sleep
 
 import requests
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    StaleElementReferenceException,
+    TimeoutException,
+    WebDriverException,
+)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import CollectionRun
+
+
 HOME_URL = "https://web.tecalliance.net/arnott/en/home"
 ROOT = Path(__file__).resolve().parent
 MAX_RETRIES = 3
+APPLICATION_TIMEOUT = 45
+LOGGER = logging.getLogger("arnott")
+VEHICLE_BRAND = '[ta-name="linkage-brand"]'
+VEHICLE_ROW = '[ta-name="vehicle-linkage__item"]'
+VEHICLE_DIALOG = (By.CSS_SELECTOR, ".vehicle-linkages-table-wrapper")
 NO_RESULTS_TEXT = re.compile(
     r"\b(?:no (?:search )?(?:results|articles|products|parts) (?:were )?found"
     r"|(?:did not|didn't) (?:return|find) any (?:results|articles|products|parts))\b"
@@ -138,56 +154,74 @@ def get_oe_numbers(driver, wait):
 
     return result
 
-def get_vehicles(driver, wait):
-    car_tab_locator = (By.XPATH, '//*[@role="tab"][.//*[contains(concat(" ", normalize-space(@class), " "), " ta-icon-car ")]]')
+def application_click(locator):
+    def click(container):
+        element = EC.element_to_be_clickable(locator)(container)
+        if not element:
+            return False
+        try:
+            element.click()
+        except ElementClickInterceptedException:
+            return False
+        return True
+
+    return click
+
+
+def click_article_control(wait, locator, message):
+    def click(browser):
+        element = EC.element_to_be_clickable(locator)(browser)
+        if not element:
+            return False
+        browser.execute_script("arguments[0].click();", element)
+        return element
+
+    return wait.until(click, message)
+
+
+def get_vehicles(driver):
+    wait = WebDriverWait(driver, APPLICATION_TIMEOUT, ignored_exceptions=(StaleElementReferenceException,))
+    car_tab_locator = (By.CSS_SELECTOR, 'part-detail-v2-tab-view [role="tab"]:has(.ta-icon-car)')
     if not driver.find_elements(*car_tab_locator):
+        LOGGER.debug("Article has no Vehicle linkage tab")
         return []
 
-    car_tab = wait.until(EC.element_to_be_clickable(car_tab_locator))
-    panel_id = car_tab.get_attribute("aria-controls")
-    if car_tab.get_attribute("aria-selected") != "true":
-        car_tab.click()
+    click_tab = application_click(car_tab_locator)
 
-    panel = wait.until(
-        EC.visibility_of_element_located((By.ID, panel_id)),
-        "Arnott vehicle tab panel did not become visible",
+    def open_vehicle_tab(browser):
+        tab = browser.find_element(*car_tab_locator)
+        return tab.get_attribute("aria-selected") == "true" or click_tab(browser)
+
+    def selected_panel(browser):
+        tab = browser.find_element(*car_tab_locator)
+        return tab.get_attribute("aria-selected") == "true" and tab.get_attribute("aria-controls")
+
+    wait.until(open_vehicle_tab, "Vehicle linkage tab did not become clickable")
+    panel_id = wait.until(selected_panel, "Vehicle linkage tab did not become selected")
+    panel_locator = (By.ID, panel_id)
+    brand_buttons = wait.until(
+        EC.visibility_of_any_elements_located((By.CSS_SELECTOR, f'#{panel_id} {VEHICLE_BRAND}')),
+        "Vehicle linkage panel did not show any application brands",
     )
-    brands = driver.execute_script("""
-        return [...arguments[0].querySelectorAll('[ta-name="linkage-brand"]')]
-            .map(el => ({
-                id: el.getAttribute('ta-value'),
-                name: el.textContent.trim()
-            }));
-    """, panel)
+    brands = [(button.get_attribute("ta-value"), button.text.strip()) for button in brand_buttons]
 
     vehicles = []
+    visible_dialogs = EC.visibility_of_any_elements_located(VEHICLE_DIALOG)
 
-    for brand in brands:
-        selector = (
-            f'[ta-name="linkage-brand"][ta-value="{brand["id"]}"]'
-        )
-
-        btn = wait.until(
-            EC.element_to_be_clickable((By.CSS_SELECTOR, selector))
-        )
-        btn.click()
-
-        wait.until(
-            EC.presence_of_element_located((
-                By.CSS_SELECTOR,
-                '[ta-name="vehicle-linkage__item"]'
-            ))
-        )
-
-        rows = driver.execute_script("""
-            return [...document.querySelectorAll(
-                '[ta-name="vehicle-linkage__item"]'
-            )].map(row => {
+    def read_visible_dialog(browser):
+        wrappers = visible_dialogs(browser)
+        if not wrappers:
+            return False
+        return browser.execute_script("""
+            const rows = [...arguments[0].querySelectorAll(arguments[1])]
+                .filter(row => row.getClientRects().length);
+            const vehicles = rows.map(row => {
                 const cells = row.querySelectorAll('th');
-
+                const vehicle = cells[0]?.querySelector('a');
+                if (cells.length < 8 || !vehicle) return null;
                 return {
                     ktype: row.getAttribute('ta-value'),
-                    vehicle: cells[0].querySelector('a').textContent.trim(),
+                    vehicle: vehicle.textContent.trim(),
                     years: cells[2].textContent.trim(),
                     kw: cells[4].textContent.trim(),
                     hp: cells[5].textContent.trim(),
@@ -195,21 +229,45 @@ def get_vehicles(driver, wait):
                     body: cells[7].textContent.trim()
                 };
             });
-        """)
+            return vehicles.length > 0 && vehicles.every(Boolean) ? vehicles : false;
+        """, wrappers[0], VEHICLE_ROW)
+
+    close_button = (
+        By.XPATH,
+        './ancestor::*[@role="dialog"][1]'
+        '//*[contains(concat(" ", normalize-space(@class), " "), " p-dialog-header-close ")]',
+    )
+    for brand_id, brand_name in brands:
+        brand = f"{brand_name} ({brand_id})"
+        started = monotonic()
+        LOGGER.debug("Opening Application dialog for %s", brand)
+        selector = f'{VEHICLE_BRAND}[ta-value="{brand_id}"]'
+        click_brand = application_click((By.CSS_SELECTOR, selector))
+        wait.until(
+            lambda browser: click_brand(browser.find_element(*panel_locator)),
+            f"Application link for {brand} did not become clickable",
+        )
+        rows = wait.until(read_visible_dialog, f"Application dialog for {brand} did not show readable vehicle rows")
 
         for row in rows:
-            row["brand"] = brand["name"]
-            row["brand_id"] = brand["id"]
+            row["brand"] = brand_name
+            row["brand_id"] = brand_id
             vehicles.append(row)
 
-        driver.find_element(
-            By.CSS_SELECTOR, ".p-dialog-header-close"
-        ).click()
+        LOGGER.debug("Read %d Application rows for %s after %.1fs", len(rows), brand, monotonic() - started)
+        close_dialog = application_click(close_button)
+
+        def close_visible_dialog(browser):
+            wrappers = visible_dialogs(browser)
+            return wrappers and close_dialog(wrappers[0])
 
         wait.until(
-            EC.invisibility_of_element_located((
-                By.CSS_SELECTOR, ".vehicle-linkages-table-wrapper"
-            ))
+            close_visible_dialog,
+            f"Application dialog close button for {brand} did not become clickable",
+        )
+        wait.until(
+            lambda browser: not visible_dialogs(browser),
+            f"Application dialog for {brand} did not close",
         )
 
     return vehicles
@@ -239,7 +297,12 @@ def search_result(driver, rows_locator):
     return False
 
 
-def collect_oem(driver, wait, oem, pages, saved_articles, stats):
+class SearchResultsTimeout(TimeoutException):
+    pass
+
+
+def collect_oem(driver, wait, oem, pages, saved_articles, seen_articles, stats, context, run):
+    context["stage"] = "submitting OEM search"
     search_input = wait.until(EC.element_to_be_clickable((By.ID, "part-search-input")))
     search_input.clear()
     search_input.send_keys(oem)
@@ -249,19 +312,19 @@ def collect_oem(driver, wait, oem, pages, saved_articles, stats):
 
     rows_selector = ".ag-center-cols-container .ag-row"
     rows_locator = (By.CSS_SELECTOR, rows_selector)
+    context["stage"] = "waiting for search results"
     try:
         result = wait.until(lambda d: search_result(d, rows_locator))
     except TimeoutException:
         result = search_result(driver, rows_locator)
 
     if result == "empty":
-        stats["no_results"] += 1
-        return True
+        return "no_match"
     if not result:
-        stats["no_rows"] += 1
-        print(f"{oem}: no result rows appeared before the timeout. Moving to the next OEM.", flush=True)
-        return False
+        raise SearchResultsTimeout("Neither result rows nor a no-results message appeared")
 
+    LOGGER.debug("OEM %s returned %d search rows", oem, len(result))
+    context["stage"] = "reading search results"
     articles = []
 
     for row in result:
@@ -283,44 +346,57 @@ def collect_oem(driver, wait, oem, pages, saved_articles, stats):
         number = article["article"]
         json_path = pages / f"{number}.json"
 
+        first_encounter = json_path not in seen_articles
+        seen_articles.add(json_path)
         if json_path in saved_articles:
-            stats["articles_skipped"] += 1
+            if first_encounter:
+                stats["articles_skipped"] += 1
+                LOGGER.debug("OEM %s already has a saved article %s", oem, number)
             continue
 
+        context.update(article=number, stage="opening article details")
+        LOGGER.debug("OEM %s opening article %s", oem, number)
         selector = f'[row-id="{row_id}"] [col-id="articleNo"] a'
 
-        link = wait.until(
-            EC.element_to_be_clickable((By.CSS_SELECTOR, selector))
+        link = click_article_control(
+            wait, (By.CSS_SELECTOR, selector), "Article result link did not become clickable",
         )
 
-        driver.execute_script("arguments[0].click();", link)
-
-        info_btn = wait.until(
-            EC.element_to_be_clickable((
-                By.XPATH,
-                "//*[normalize-space(text())='Article information...']"
-            ))
+        context["stage"] = "opening article information"
+        click_article_control(
+            wait, (By.XPATH, "//*[normalize-space(text())='Article information...']"),
+            "Article information control did not become clickable",
         )
-
-        driver.execute_script("arguments[0].click();", info_btn)
         sleep(5)
         wait.until(EC.staleness_of(link))
+        wait.until(
+            EC.visibility_of_any_elements_located((By.CSS_SELECTOR, 'part-detail-v2-tab-view [role="tab"]')),
+            "Article detail tabs did not become visible",
+        )
 
         data = {
             "article": number,
             "description": article["description"],
             "status": article["status"],
-            "criteria": get_criteria(driver),
-            "images": get_image(driver, number),
-            "oe_numbers": get_oe_numbers(driver, wait),
-            "vehicles": get_vehicles(driver, wait)
         }
+        context["stage"] = "reading article criteria"
+        data["criteria"] = get_criteria(driver)
+        context["stage"] = "downloading article image"
+        data["images"] = get_image(driver, number)
+        context["stage"] = "reading OE numbers"
+        data["oe_numbers"] = get_oe_numbers(driver, wait)
+        context["stage"] = "reading Application dialogs"
+        run.note(f"  {number} reading Application")
+        data["vehicles"] = get_vehicles(driver)
 
+        context["stage"] = "saving article"
         (pages / f"{number}.html").write_text(driver.page_source, encoding="utf-8")
         write_json(json_path, data)
         saved_articles.add(json_path)
         stats["articles_saved"] += 1
+        run.note(f"  {number} saved with {len(data['vehicles'])} vehicle rows")
 
+        context["stage"] = "returning to search results"
         driver.back()
 
         wait.until(
@@ -329,7 +405,7 @@ def collect_oem(driver, wait, oem, pages, saved_articles, stats):
             )
         )
 
-    return True
+    return "matched"
 
 
 def close_browser(driver):
@@ -337,19 +413,20 @@ def close_browser(driver):
         try:
             driver.quit()
         except (WebDriverException, OSError):
-            pass
+            LOGGER.warning("Could not close Chrome", exc_info=True)
 
 
 def main():
-    started = monotonic()
     stats = Counter()
     pages = ROOT / "pages"
+    pages.mkdir(exist_ok=True)
     saved_articles = set()
+    unreadable = []
     for path in pages.glob("*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            stats["unreadable_files"] += 1
+        except (ValueError, OSError) as error:
+            unreadable.append((path, str(error)))
             continue
         if isinstance(data, dict):
             saved_articles.add(path)
@@ -361,96 +438,93 @@ def main():
     completed = set(progress.get("completed", []))
     unfinished = set(progress.get("unfinished", []))
     pending = progress.get("pending")
-    oems = (ROOT / "oems.txt").read_text(encoding="utf-8-sig").splitlines()
-    if pending:
-        oems.sort(key=lambda line: line.strip().upper() != pending)
+    queue = []
     seen = set()
+    for line in (ROOT / "oems.txt").read_text(encoding="utf-8-sig").splitlines():
+        oem = line.strip()
+        if not oem:
+            continue
+        key = oem.upper()
+        if key in seen:
+            stats["duplicates"] += 1
+            continue
+        seen.add(key)
+        if key in completed and key not in unfinished and key != pending:
+            stats["completed_skipped"] += 1
+        else:
+            queue.append((key, oem))
+    if pending:
+        queue.sort(key=lambda item: item[0] != pending)
+
     driver = None
-    try:
-        for line in oems:
-            oem = line.strip()
-            if not oem:
-                continue
+    with CollectionRun(ROOT / "results", "Arnott", [oem for _, oem in queue],
+                       skipped=stats["completed_skipped"], duplicates=stats["duplicates"]) as run:
+        run.note(f"{len(saved_articles)} saved articles on disk")
+        if unreadable:
+            run.note(f"Could not read {len(unreadable)} saved JSON files")
+            for path, error in unreadable:
+                LOGGER.warning("Could not read saved article %s | %s", path, error)
+        try:
+            for key, oem in queue:
+                run.begin(oem)
+                completed.discard(key)
+                write_json(checkpoint_path, {
+                    "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": key
+                })
+                seen_articles = set()
+                article_stats = Counter()
+                detail = ""
+                for attempt in range(MAX_RETRIES + 1):
+                    context = {"stage": "starting Chrome", "article": None}
+                    try:
+                        if driver is None:
+                            options = Options()
+                            # options.add_argument("--headless=new")
+                            options.add_argument("--window-size=1440,1000")
+                            driver = webdriver.Chrome(options=options)
+                            driver.set_page_load_timeout(30)
+                            context["stage"] = "loading catalogue home"
+                            driver.get(HOME_URL)
+                            wait = WebDriverWait(driver, 15, ignored_exceptions=(StaleElementReferenceException,))
+                            context["stage"] = "accepting catalogue cookies"
+                            wait.until(EC.element_to_be_clickable((
+                                By.ID, "ppms_cm_agree-to-all"
+                            )), "Cookie consent button did not become clickable").click()
+                        else:
+                            context["stage"] = "loading catalogue home"
+                            driver.get(HOME_URL)
 
-            key = oem.upper()
-            if key in seen:
-                stats["duplicates"] += 1
-                continue
-            seen.add(key)
-
-            if key in completed and key not in unfinished and key != pending:
-                stats["completed_skipped"] += 1
-                continue
-
-            completed.discard(key)
-            write_json(checkpoint_path, {
-                "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": key
-            })
-            stats["attempted"] += 1
-            finished = False
-            for attempt in range(MAX_RETRIES + 1):
-                try:
-                    if driver is None:
-                        options = Options()
-                        options.add_argument("--headless=new")
-                        options.add_argument("--window-size=1440,1000")
-                        driver = webdriver.Chrome(options=options)
-                        driver.set_page_load_timeout(30)
-                        driver.get(HOME_URL)
-                        wait = WebDriverWait(driver, 15)
-                        wait.until(EC.element_to_be_clickable((
-                            By.ID, "ppms_cm_agree-to-all"
-                        ))).click()
-                        pages.mkdir(exist_ok=True)
+                        outcome = collect_oem(
+                            driver, wait, oem, pages, saved_articles, seen_articles, article_stats, context, run,
+                        )
+                    except Exception as error:
+                        subject = f"attempt {attempt + 1}/{MAX_RETRIES + 1} while {context['stage']}"
+                        if context["article"]:
+                            subject += f" for article {context['article']}"
+                        retry = attempt < MAX_RETRIES
+                        detail = run.failure(error, browser=driver, context=subject, retry=retry)
+                        close_browser(driver)
+                        driver = None
+                        if not retry:
+                            outcome = "unconfirmed" if isinstance(error, SearchResultsTimeout) else "failed"
+                            break
+                        sleep(2 ** attempt)
                     else:
-                        driver.get(HOME_URL)
-
-                    finished = collect_oem(driver, wait, oem, pages, saved_articles, stats)
-                except Exception as error:
-                    close_browser(driver)
-                    driver = None
-                    message = error.msg if isinstance(error, WebDriverException) else str(error)
-                    detail = (message or "").strip().splitlines()
-                    reason = type(error).__name__
-                    if detail:
-                        reason += f": {detail[0]}"
-                    if attempt == MAX_RETRIES:
-                        stats["failed"] += 1
-                        print(f"{oem}: failed after {attempt + 1} attempts ({reason}). Moving to the next OEM.", flush=True)
+                        detail = ""
                         break
-                    stats["retries"] += 1
-                    print(f"{oem}: {reason}. Restarting Chrome for retry {attempt + 1}/{MAX_RETRIES}.", flush=True)
-                    sleep(2 ** attempt)
-                else:
-                    break
 
-            if finished:
-                completed.add(key)
-                unfinished.discard(key)
-                stats["completed"] += 1
-            else:
-                unfinished.add(key)
-            pending = None
-            write_json(checkpoint_path, {
-                "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": pending
-            })
-    finally:
-        close_browser(driver)
-        print(
-            f"OEMs: {stats['attempted']} attempted, {stats['completed']} finished "
-            f"({stats['no_results']} with no results), {stats['no_rows']} without a confirmed outcome, "
-            f"{stats['failed']} failed, {stats['retries']} retries."
-        )
-        print(
-            f"Skipped OEMs: {stats['completed_skipped']} previously searched, "
-            f"{stats['duplicates']} duplicates."
-        )
-        print(
-            f"Articles: {stats['articles_saved']} saved, {stats['articles_skipped']} saved article skips. "
-            f"Elapsed: {monotonic() - started:.1f}s."
-        )
-        if stats["unreadable_files"]:
-            print(f"Could not read {stats['unreadable_files']} saved JSON file(s).")
+                if outcome in {"matched", "no_match"}:
+                    completed.add(key)
+                    unfinished.discard(key)
+                else:
+                    unfinished.add(key)
+                write_json(checkpoint_path, {
+                    "completed": sorted(completed), "unfinished": sorted(unfinished), "pending": None
+                })
+                run.record(outcome, articles=article_stats["articles_saved"],
+                           articles_skipped=article_stats["articles_skipped"], detail=detail)
+        finally:
+            close_browser(driver)
 
 
 if __name__ == "__main__":

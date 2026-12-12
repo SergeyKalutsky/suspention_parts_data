@@ -16,6 +16,10 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import CollectionRun
+
+
 ROOT = Path(__file__).resolve().parent
 SITE = "https://aftermarket.zf.com"
 SEARCH = f"{SITE}/de/catalog/search/"
@@ -58,11 +62,13 @@ def text(element):
 
 def read_oems(path):
     numbers = {}
+    duplicates = 0
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         number = line.strip()
         if number and not number.startswith("#") and (key := compact(number)):
+            duplicates += key in numbers
             numbers.setdefault(key, number)
-    return numbers
+    return numbers, duplicates
 
 
 def result_path(directory, key):
@@ -325,7 +331,7 @@ def main():
     country = args.country.upper()
     if not re.fullmatch(r"[A-Z]{2}", country):
         parser.error("--country must be a two-letter market code")
-    oems = read_oems(args.oems)
+    oems, duplicates = read_oems(args.oems)
     if not oems:
         parser.error(f"{args.oems} does not contain any OEM numbers")
 
@@ -334,42 +340,46 @@ def main():
         path = result_path(args.output, key)
         if not completed(path, key, country):
             pending.append((key, oem, path))
-    print(f"{len(oems) - len(pending)}/{len(oems)} OEMs already complete.", flush=True)
-    if not pending:
-        return 0
-    args.output.mkdir(parents=True, exist_ok=True)
-
-    options = Options()
-    options.add_argument("--headless=new")
-    options.add_argument("--window-size=1440,1000")
-    failed = 0
-    cache = {}
-    with webdriver.Chrome(options=options) as browser:
-        browser.set_page_load_timeout(30)
-        catalogue = Catalogue(browser, country)
-        for key, oem, path in pending:
-            try:
-                search_url, links = catalogue.find_articles(key)
-                articles = []
-                for url, number in links.items():
-                    if url not in cache:
-                        cache[url] = catalogue.collect_article(url, number)
-                    if (article := cache[url]) is not None:
-                        exact_oe = any(compact(value) == key for values in article["oe_numbers"].values()
-                                       for value in values)
-                        articles.append(article | {"exact_oe_reference": exact_oe})
-                status = "no_match"
-                if articles:
-                    status = "matched" if any(article["exact_oe_reference"] for article in articles) else "review"
-                save_result(path, {"oem": oem, "oem_key": key, "country": country,
-                                   "search_url": search_url, "status": status, "articles": articles})
-                print(f"{oem}: {status}, {len(articles)} SACHS article(s).", flush=True)
-            except (CatalogueError, WebDriverException) as error:
-                failed += 1
-                reason = error.msg if isinstance(error, WebDriverException) else str(error)
-                detail = (reason or type(error).__name__).strip().partition("\n")[0]
-                print(f"{oem}: pending. {detail}", file=sys.stderr, flush=True)
-    return int(bool(failed))
+    with CollectionRun(args.output, "SACHS", [oem for _, oem, _ in pending],
+                       skipped=len(oems) - len(pending), duplicates=duplicates) as run:
+        if not pending:
+            return 0
+        options = Options()
+        options.add_argument("--headless=new")
+        options.add_argument("--window-size=1440,1000")
+        cache = {}
+        with webdriver.Chrome(options=options) as browser:
+            browser.set_page_load_timeout(30)
+            catalogue = Catalogue(browser, country)
+            for key, oem, path in pending:
+                run.begin(oem)
+                stage = "searching catalogue"
+                try:
+                    search_url, links = catalogue.find_articles(key)
+                    articles = []
+                    for url, number in links.items():
+                        if url not in cache:
+                            stage = f"reading article {number}"
+                            cache[url] = catalogue.collect_article(url, number)
+                        if (article := cache[url]) is not None:
+                            exact_oe = any(compact(value) == key for values in article["oe_numbers"].values()
+                                           for value in values)
+                            articles.append(article | {"exact_oe_reference": exact_oe})
+                    status = "no_match"
+                    if articles:
+                        status = "matched" if any(article["exact_oe_reference"] for article in articles) else "review"
+                    save_result(path, {"oem": oem, "oem_key": key, "country": country,
+                                       "search_url": search_url, "status": status, "articles": articles})
+                    detail = ""
+                    if status == "review":
+                        detail = "SACHS articles found without an exact OE reference"
+                    elif links and status == "no_match":
+                        detail = "Catalogue returned other brands only"
+                    run.record(status, articles=len(articles), detail=detail)
+                except (CatalogueError, WebDriverException) as error:
+                    detail = run.failure(error, browser=browser, context=stage)
+                    run.record("failed", detail=detail)
+    return int(bool(run.counts["failed"]))
 
 
 if __name__ == "__main__":
