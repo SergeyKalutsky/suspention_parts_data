@@ -1,3 +1,4 @@
+import argparse
 import json
 import logging
 import re
@@ -425,7 +426,27 @@ def close_browser(driver):
             LOGGER.warning("Could not close Chrome", exc_info=True)
 
 
+def merge_progress(current, archived):
+    """Reuse completed searches while retaining any interrupted work for retry."""
+    completed = set(current.get("completed", []))
+    unfinished = set(current.get("unfinished", []))
+    articles = dict(current.get("articles_by_oem", {}))
+    blocked = set(archived.get("unfinished", [])) | {archived.get("pending")}
+    blocked.update(unfinished)
+    blocked.add(current.get("pending"))
+    for key in set(archived["completed"]) - blocked - completed:
+        completed.add(key)
+        if key in archived.get("articles_by_oem", {}):
+            articles[key] = archived["articles_by_oem"][key]
+    return {**current, "completed": sorted(completed), "articles_by_oem": articles}
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--merge-progress", type=Path, help="Reuse a checkpoint after copying its captures")
+    parser.add_argument("--first", help="Prioritize one unchecked OE in the queue")
+    parser.add_argument("--headless", action="store_true")
+    args = parser.parse_args()
     stats = Counter()
     pages = ROOT / "pages"
     pages.mkdir(exist_ok=True)
@@ -445,6 +466,10 @@ def main():
     progress = {}
     if checkpoint_path.exists():
         progress = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    if args.merge_progress:
+        archived = json.loads(args.merge_progress.read_text(encoding="utf-8"))
+        progress = merge_progress(progress, archived)
+        write_json(checkpoint_path, progress)
     completed = set(progress.get("completed", []))
     unfinished = set(progress.get("unfinished", []))
     articles_by_oem = progress.get("articles_by_oem", {})
@@ -465,8 +490,9 @@ def main():
             stats["completed_skipped"] += 1
         else:
             queue.append((key, oem))
-    if pending:
-        queue.sort(key=lambda item: item[0] != pending)
+    if pending or args.first:
+        first = (args.first or "").strip().upper()
+        queue.sort(key=lambda item: (item[0] != pending, item[0] != first))
 
     driver = None
     with CollectionRun(ROOT / "results", "Arnott", [oem for _, oem in queue],
@@ -492,7 +518,8 @@ def main():
                     try:
                         if driver is None:
                             options = Options()
-                            # options.add_argument("--headless=new")
+                            if args.headless:
+                                options.add_argument("--headless=new")
                             options.add_argument("--window-size=1440,1000")
                             driver = webdriver.Chrome(options=options)
                             driver.set_page_load_timeout(30)

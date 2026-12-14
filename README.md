@@ -91,6 +91,14 @@ Git excludes collection outputs. Copy the supplier folders listed below back to 
 
 Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses the distributor's article numbers from `data-collection/voltage/articles.txt` and reuses saved pages that match those numbers.
 
+To resume Arnott from two machines, copy the other machine's pages and images first. Older checkpoints cannot verify which articles belong to each search. Keep the other checkpoint separate and pass its path once with `--merge-progress`. The collector keeps local results and retries interrupted work before the optional priority OE.
+
+```powershell
+python data-collection/Arnott/main.py --headless --merge-progress data/weekend-2026-12-12/data-collection/arnott/.arnott-progress.json --first 4H0616013A
+```
+
+For subsequent runs, omit `--merge-progress`. If Python cannot verify the TecAlliance photo server's certificate on Windows, set `$env:SSL_CERT_FILE = python -m certifi` in the same PowerShell session before running the collector.
+
 The collectors print live counts and an estimated time remaining to stderr. Each run prints the path to its timestamped JSON report in `results/diagnostics` or the `diagnostics` folder under a custom output directory. That folder also holds `collection.log` and, for browser failures, the latest saved HTML and screenshot.
 
 Use the report's `results` for a second pass. Retry `failed` and `unconfirmed` entries first, along with any `interrupted` or `not_attempted` work. Inspect `review` entries for candidate matches. A `no_match` outcome means the supplier lookup completed without finding a matching product. Each run has its own report, so resumed runs preserve earlier findings.
