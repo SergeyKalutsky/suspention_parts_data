@@ -34,6 +34,37 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual([a["code"] for a in payload["articles"]], [code])
         self.assertEqual(len(self.client.get("/api/articles?q=12345").json["articles"]), 2)
 
+    def test_checked_articles(self):
+        def codes(query):
+            return [a["code"] for a in self.client.get("/api/articles?" + query).json["articles"]]
+
+        self.assertEqual(codes("checked=1"), [])
+        self.assertEqual(self.post(action="check", checked="invalid").status_code, 400)
+        self.assertEqual(self.post(action="check", checked="1").status_code, 303)
+        self.assertEqual(codes("checked=1"), ["ASC0002"])
+        self.assertEqual(codes("checked=0"), ["ASC0001", "AVB0001"])
+        self.assertEqual(codes("checked=1&category=ASC&q=12345&gap=single_brand"), ["ASC0002"])
+        self.assertEqual(codes("checked=1&category=AVB"), [])
+        self.client = create_app(self.path).test_client()
+        page = self.client.get("/?checked=1").data
+        self.assertIn(b'aria-checked="true"', page)
+        self.assertIn(b'class="checked-mark"', page)
+        self.assertIn(b'tab=oe&amp;checked=1', page)
+        self.assertNotIn(b'href="/assemblies"', page)
+        self.assertEqual(self.post(action="check", checked="0").status_code, 303)
+        self.assertFalse(self.client.get("/api/articles/ASC0002").json["checked"])
+        self.assertEqual(codes("checked=1"), [])
+
+    def test_check_advances_in_filtered_list(self):
+        for code, expected in [("ASC0001", b"<h1>ASC0002</h1>"), ("ASC0002", b"No matching articles")]:
+            page = self.client.post(f"/articles/{code}/review?checked=0&category=ASC",
+                                    data={"action": "check", "checked": "1", "tab": "oe"},
+                                    headers={"Origin": "http://localhost", "HX-Request": "true"},
+                                    follow_redirects=True)
+            self.assertIn(expected, page.data)
+            self.assertIn(b'data-tab="oe"', page.data)
+            self.assertEqual(page.request.args["checked"], "0")
+
     def test_article_counts_with_only_oem_numbers(self):
         with closing(connect(self.path)) as db, db:
             source = add_source(db, "YOUKEY", "example")

@@ -190,7 +190,11 @@ dialog.review-dialog {width:min(94vw,420px)}
 .needs_review {background:#fff0d7;color:#814800}
 @media(max-width:900px){.compare>section {padding-inline:8px}}
 @media(max-width:560px){.compare {display:block;overflow:auto}.compare>section {overflow:visible}.tools {gap:5px}.tools > input {width:45%}}
-.assembly-nav {color:#b4eddf;font-weight:600}
+.article-check button {display:flex;align-items:center;gap:6px;padding:5px 9px;font-size:13px;font-weight:600}
+.article-check button::before {content:"";width:13px;height:13px;border:1px solid #94abbd;border-radius:3px;line-height:13px}
+.article-check [aria-checked=true] {background:var(--soft);border-color:var(--accent);color:var(--accent)}
+.article-check [aria-checked=true]::before {content:"✓";background:var(--accent);border-color:var(--accent);color:white}
+.checked-mark {color:var(--accent)}
 .assembly-index {display:block;overflow:auto;max-width:1280px;width:100%;margin:auto;padding:26px}
 .assembly-index th {top:0}
 .assembly-card {border:1px solid var(--line);border-radius:8px;padding:14px 18px;margin-bottom:16px;scroll-margin-top:70px}

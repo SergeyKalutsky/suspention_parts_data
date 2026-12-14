@@ -1,12 +1,10 @@
+import sys
 import base64
 import binascii
 import json
-import os
 import re
 from hashlib import sha256
 from pathlib import Path
-from stat import S_ISREG
-from tempfile import NamedTemporaryFile
 from time import sleep
 from urllib.parse import urlencode, urljoin, urlsplit
 
@@ -17,6 +15,10 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import ArticleStore, CollectionRun, write_atomic
 
 
 ROOT = Path(__file__).resolve().parent
@@ -39,20 +41,6 @@ def filename_key(value):
     if re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,79}", value):
         return value
     return "~" + sha256(value.encode("utf-8")).hexdigest()
-
-
-def write_atomic(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    file = NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
-    temporary = Path(file.name)
-    try:
-        with file:
-            file.write(data)
-            file.flush()
-            os.fsync(file.fileno())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def parse_article(html, base_url, expected_number, root):
@@ -171,6 +159,7 @@ def collect_oem(driver, oem, root):
     if no_match:
         return {"oem": oem, "search_url": search_url, "status": "no_match", "articles": []}
 
+    store = ArticleStore(root, distinguish_urls=True)
     articles = []
     for href, number in dict.fromkeys(links):
         try:
@@ -179,10 +168,22 @@ def collect_oem(driver, oem, root):
             raise CatalogError(f"Malformed article URL for OEM {oem}") from error
         if (url.scheme, url.netloc) != ("https", urlsplit(CATALOG_URL).netloc) or not number:
             raise CatalogError(f"Unexpected article link for OEM {oem}")
-        sleep(2)
-        driver.get(href)
-        wait.until(EC.presence_of_element_located(DETAIL_ROWS), f"Missing article table for {number}")
-        articles.append(parse_article(driver.page_source, driver.current_url, number, root))
+        article = store.read(number, href)
+        image = article.get("image") if article is not None else None
+        missing_embedded_photo = image and not image.get("url") and not store.has_photo(image)
+        if article is None or missing_embedded_photo:
+            sleep(2)
+            driver.get(href)
+            wait.until(EC.presence_of_element_located(DETAIL_ROWS), f"Missing article table for {number}")
+            html = driver.page_source
+            article = parse_article(html, driver.current_url, number, root)
+            article["source_url"] = href
+            store.save(article, html)
+        try:
+            store.save_photos(article)
+        except (OSError, ValueError) as error:
+            raise CatalogError(f"Could not save photo for {number}: {error}") from error
+        articles.append(article)
 
     return {"oem": oem, "search_url": search_url, "articles": articles}
 
@@ -202,31 +203,11 @@ def is_complete(path, key, root):
         return False
     if data.get("status") == "no_match":
         return not articles
-    if not articles:
-        return False
-    for article in articles:
-        if not isinstance(article, dict) or not article.get("article") or "image" not in article:
-            return False
-        image = article["image"]
-        if image is None:
-            continue
-        if not isinstance(image, dict):
-            return False
-        if "path" in image:
-            relative = image["path"]
-            if not isinstance(relative, str) or not re.fullmatch(
-                r"images/article-[A-Z0-9a-f._~\-]+\.[a-z0-9.+-]+", relative
-            ):
-                return False
-            try:
-                status = (root / relative).stat()
-                if not S_ISREG(status.st_mode) or status.st_size == 0:
-                    return False
-            except FileNotFoundError:
-                return False
-        elif not image.get("url"):
-            return False
-    return True
+    store = ArticleStore(root, distinguish_urls=True)
+    return bool(articles) and all(
+        isinstance(article, dict) and "image" in article and store.complete(article)
+        for article in articles
+    )
 
 
 def close_browser(driver):
@@ -239,69 +220,53 @@ def close_browser(driver):
 
 def main(root=ROOT):
     oems = {}
+    duplicates = 0
     for line in (root / "oems.txt").read_text(encoding="utf-8-sig").splitlines():
         oem = line.strip()
         if oem:
-            oems.setdefault(oem.upper(), oem)
+            key = oem.upper()
+            duplicates += key in oems
+            oems.setdefault(key, oem)
 
     pending = []
     for key, oem in oems.items():
         path = root / "results" / f"oem-{filename_key(key)}.json"
         if not is_complete(path, key, root):
-            if path.exists():
-                print(f"{oem} has an incomplete or unreadable result. Recollecting it.", flush=True)
             pending.append((oem, path))
 
-    total = len(oems)
-    done = total - len(pending)
-    failed = retries = 0
     driver = None
-    print(f"OEMs {done}/{total} done, {total - done} remaining.", flush=True)
-    try:
-        for oem, path in pending:
-            for attempt in range(1, MAX_ATTEMPTS + 1):
-                try:
-                    if driver is None:
-                        options = Options()
-                        options.add_argument("--start-maximized")
-                        driver = webdriver.Chrome(options=options)
-                        driver.set_page_load_timeout(30)
-                    result = collect_oem(driver, oem, root)
-                except (WebDriverException, CatalogError) as error:
-                    close_browser(driver)
-                    driver = None
-                    reason = (error.msg if isinstance(error, WebDriverException) else str(error)) or ""
-                    reason = reason.strip().split("\n", 1)[0] or type(error).__name__
-                    if attempt == MAX_ATTEMPTS:
-                        failed += 1
-                        print(f"{oem} still pending after {attempt} attempts. {reason}", flush=True)
-                        break
-                    retries += 1
-                    delay = 3 ** attempt
-                    print(f"{oem} attempt {attempt} failed. {reason} Retrying in {delay}s.", flush=True)
-                    sleep(delay)
-                else:
-                    data = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-                    write_atomic(path, data.encode("utf-8"))
-                    done += 1
-                    if result.get("status") == "no_match":
-                        outcome = "no matching products"
+    with CollectionRun(root / "results", "bilstein", [oem for oem, _ in pending],
+                       skipped=len(oems) - len(pending), duplicates=duplicates) as run:
+        try:
+            for oem, path in pending:
+                run.begin(oem)
+                if path.exists():
+                    run.note(f"  {oem} has an incomplete saved result. Recollecting it.")
+                for attempt in range(1, MAX_ATTEMPTS + 1):
+                    try:
+                        if driver is None:
+                            options = Options()
+                            options.add_argument("--start-maximized")
+                            driver = webdriver.Chrome(options=options)
+                            driver.set_page_load_timeout(30)
+                        result = collect_oem(driver, oem, root)
+                    except (WebDriverException, CatalogError, OSError) as error:
+                        retry = attempt < MAX_ATTEMPTS
+                        detail = run.failure(error, browser=driver, context=f"attempt {attempt}/{MAX_ATTEMPTS}", retry=retry)
+                        close_browser(driver)
+                        driver = None
+                        if retry:
+                            sleep(3 ** attempt)
+                            continue
+                        run.record("failed", detail=detail)
                     else:
-                        outcome = f"saved {len(result['articles'])} article(s)"
-                    print(
-                        f"{oem} {outcome}. "
-                        f"OEMs {done}/{total} done, {total - done} remaining.",
-                        flush=True,
-                    )
+                        data = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+                        write_atomic(path, data.encode("utf-8"))
+                        run.record(result.get("status", "matched"), articles=len(result["articles"]))
                     break
-    finally:
-        close_browser(driver)
-        print(
-            f"OEMs {done}/{total} done, {total - done} remaining "
-            f"({failed} failed this run, {retries} retries).",
-            flush=True,
-        )
-    return int(bool(failed))
+        finally:
+            close_browser(driver)
+    return int(bool(run.counts["failed"]))
 
 
 if __name__ == "__main__":

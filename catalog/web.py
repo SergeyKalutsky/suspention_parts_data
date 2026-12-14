@@ -35,10 +35,15 @@ def cross_groups(records):
     return groups
 
 
+FILTERS = ("q", "category", "gap", "checked")
+
+
 def article_list(db, query):
     term = normalize(query.get("q", [""])[0])
     category = query.get("category", [""])[0]
     gap = query.get("gap", [""])[0]
+    checked = query.get("checked", [""])[0]
+    marked = {row[0] for row in db.execute("SELECT gs_code FROM checked_article")}
     articles = {
         row["code"]: dict(row, application="", position="", original_crosses=[],
                          matches=set(), applications=0, manufacturer_codes=0, brands=set(), aftermarket=0)
@@ -94,6 +99,9 @@ def article_list(db, query):
 
     results = []
     for article in articles.values():
+        article["checked"] = article["code"] in marked
+        if checked in ("0", "1") and article["checked"] != (checked == "1"):
+            continue
         if category and article["code"][:3] != category:
             continue
         if term and not article["matches"] and not (
@@ -165,7 +173,8 @@ def article_detail(db, gs_code):
     )]
     for name in ("original_cross_references", "aftermarket_cross_references"):
         tables[name] = cross_groups(tables[name])
-    return dict(article, **tables, photos=photos)
+    checked = db.execute("SELECT 1 FROM checked_article WHERE gs_code=?", (gs_code,)).fetchone()
+    return dict(article, **tables, photos=photos, checked=bool(checked))
 
 
 
@@ -229,6 +238,9 @@ def create_app(db_path=DATABASE):
     db_path = Path(db_path).resolve()
     with closing(connect(db_path)) as conn, conn:
         oe_brands.initialize(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS checked_article (
+            gs_code TEXT PRIMARY KEY REFERENCES article(code) ON DELETE CASCADE
+        )""")
 
     def db():
         if "db" not in g:
@@ -250,8 +262,11 @@ def create_app(db_path=DATABASE):
         return response
 
     @lru_cache(maxsize=12)
-    def listing(version, term, category, gap):
-        return article_list(db(), {"q": [term], "category": [category], "gap": [gap]})
+    def listing(version, filters):
+        return article_list(db(), {key: [value] for key, value in filters})
+
+    def active_filters():
+        return {k: request.args[k] for k in FILTERS if request.args.get(k)}
 
     def results():
         # Include the write-ahead log when a concurrent importer uses WAL mode.
@@ -262,7 +277,7 @@ def create_app(db_path=DATABASE):
                 version.append((stat.st_mtime_ns, stat.st_size))
             except FileNotFoundError:
                 version.append(None)
-        return listing(tuple(version), *(request.args.get(k, "") for k in ("q", "category", "gap")))
+        return listing(tuple(version), tuple(active_filters().items()))
 
     def detail(code):
         article = article_detail(db(), code) if GS_CODE.fullmatch(code) else None
@@ -294,13 +309,33 @@ def create_app(db_path=DATABASE):
         if request.headers.get("Origin") != request.host_url.rstrip("/"):
             abort(403)
         action = request.form.get("action")
+        filters = active_filters()
+        cross = None
         claim_id = request.form.get("claim", type=int)
         with db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             full = detail(code)
             product = comparison(full, claim_id) if action == "match" else None
             article = gs_only(conn, full)
-            if action == "assembly":
+            if action == "check":
+                value = request.form.get("checked")
+                advance = filters.get("checked") in ("0", "1") and filters["checked"] != value
+                if advance:
+                    codes = [row["code"] for row in results()["articles"]]
+                    index = codes.index(code) if code in codes else -1
+                    next_code = codes[index + 1] if index + 1 < len(codes) else None
+                if value == "1":
+                    conn.execute("INSERT OR IGNORE INTO checked_article VALUES (?)", (code,))
+                elif value == "0":
+                    conn.execute("DELETE FROM checked_article WHERE gs_code=?", (code,))
+                else:
+                    abort(400)
+                tab = request.form.get("tab")
+                if advance:
+                    code = next_code
+                else:
+                    cross = request.form.get("cross", type=int)
+            elif action == "assembly":
                 parent, child = request.form.get("parent"), request.form.get("child")
                 if code not in (parent, child):
                     abort(400)
@@ -327,8 +362,7 @@ def create_app(db_path=DATABASE):
             elif action in {"oe", "match"} or request.form.get("kind") == "oe":
                 matching.sync(conn, {code})
         listing.cache_clear()
-        filters = {k: request.args[k] for k in ("q", "gap", "category") if request.args.get(k)}
-        return redirect(url_for("workspace", code=code, tab=tab, **filters), code=303)
+        return redirect(url_for("workspace", code=code, tab=tab, cross=cross, **filters), code=303)
 
     @app.get("/photos/<photo_id>")
     def photo(photo_id):
@@ -356,7 +390,7 @@ def create_app(db_path=DATABASE):
         if article and product:
             prepare_offers(article, product)
         index = codes.index(code) if code in codes else None
-        filters = {k: request.args[k] for k in ("q", "gap", "category") if request.args.get(k)}
+        filters = active_filters()
 
         def link(selected, section=tab, cross=None):
             return url_for("workspace", code=selected, tab=section, cross=cross, **filters)

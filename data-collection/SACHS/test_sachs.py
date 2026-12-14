@@ -60,7 +60,8 @@ class CatalogueTests(unittest.TestCase):
                                                           return_value={"empty": None}):
             self.run_batch(folder, [502] * 12 + [200] + [502] * 15)
             self.assertEqual(self.browser.get.call_count, 28)
-            self.assertTrue(main.completed(main.result_path(Path(folder), "4"), "4", "DE"))
+            store = main.ArticleStore(Path(folder), market="DE", distinguish_urls=True)
+            self.assertTrue(main.completed(main.result_path(Path(folder), "4"), "4", "DE", store))
             self.assertEqual(len(list(Path(folder).glob("*.json"))), 1)
 
 

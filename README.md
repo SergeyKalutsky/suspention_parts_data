@@ -65,9 +65,10 @@ The OE Source column shows the original import and other articles listing the sa
 Former numbers appear in red. When the last supporting number goes away, the row becomes archived and drops out of active counts, search and approval. Restoring a supporting number reactivates the same claim with its review history. Direct order-code listings that never had an OE overlap retain their independent source and are labeled separately.
 
 On the collection machine, install Chrome and the Python dependencies, then run the desired collectors from the project directory in PowerShell. Use PowerShell 7 for the AIC JSONL redirection.
+If you copy an individual supplier folder, include `data-collection/collection_run.py` in its parent directory.
 
 ```powershell
-python -m pip install selenium beautifulsoup4 requests
+python -m pip install selenium beautifulsoup4 requests Pillow
 python data-collection/Arnott/main.py
 python data-collection/Bilstein/main.py
 python 'data-collection/Miessler Automotive/main.py' --headless
@@ -76,7 +77,36 @@ python data-collection/SACHS/main.py
 python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
 ```
 
-Git excludes collection outputs. Copy Arnott's `pages` and `images` folders, the `results` folders from Bilstein, Miessler, FEBI, and SACHS, and the AIC JSONL file back to the catalogue machine after collection. Copy Arnott's `.arnott-progress.json` to resume completed lookups on a different machine. Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses its separate distributor article list in `data-collection/voltage/articles.txt`.
+Miessler reads the `oems.txt` beside its script by default. Pass `--oems FILE` for another queue or repeat `--oem NUMBER` for individual lookups.
+
+Git excludes collection outputs. Copy the supplier folders listed below back to the catalogue machine after collection.
+
+| Supplier | Files and folders |
+| --- | --- |
+| Arnott | `pages`, `images`, and `.arnott-progress.json` |
+| AIC | `pages`, `images`, and the JSONL file if redirected |
+| Bilstein and Miessler | `results`, `pages`, and `images` |
+| FEBI and SACHS | `results`, including its article captures and photos |
+| Voltage | `pages` and the exported `csv` folder |
+
+Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses the distributor's article numbers from `data-collection/voltage/articles.txt` and reuses saved pages that match those numbers.
+
+The collectors print live counts and an estimated time remaining to stderr. Each run prints the path to its timestamped JSON report in `results/diagnostics` or the `diagnostics` folder under a custom output directory. That folder also holds `collection.log` and, for browser failures, the latest saved HTML and screenshot.
+
+Use the report's `results` for a second pass. Retry `failed` and `unconfirmed` entries first, along with any `interrupted` or `not_attempted` work. Inspect `review` entries for candidate matches. A `no_match` outcome means the supplier lookup completed without finding a matching product. Each run has its own report, so resumed runs preserve earlier findings.
+
+### Restore product photos from saved captures
+
+```powershell
+python data-collection/backfill_images.py --dry-run
+python data-collection/backfill_images.py
+```
+
+The script checks AIC, Arnott, FEBI, Miessler and SACHS captures for missing files. It uses saved photo URLs and can recover embedded Miessler photos from saved HTML. It also removes AIC's placeholder URL from old article JSON and updates photo fields in saved OEM results where applicable. A capture without a photo source needs new supplier evidence before a photo can be added.
+
+Pass one or more supplier names to limit the run, for example `python data-collection/backfill_images.py aic febi`. For a custom capture directory, use a single supplier with `--output PATH`.
+
+New product photo downloads use WebP at quality 82 with a maximum edge of 760 pixels. For older saved photos, run `python data-collection/compact_images.py` with the collectors stopped. It converts the photos, updates the article and OEM JSON paths, and removes the replaced image files. Pass `--output PATH` to convert a custom capture directory.
 
 Import a UTF-8 JSON Lines file with one observation per line:
 

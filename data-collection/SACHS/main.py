@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import re
 import sys
-from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.parse import parse_qs, unquote_plus, urlencode, urljoin, urlsplit
 
@@ -16,6 +15,10 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collection_run import ArticleStore, CollectionRun, write_json
 
 
 ROOT = Path(__file__).resolve().parent
@@ -67,11 +70,13 @@ def text(element):
 
 def read_oems(path):
     numbers = {}
+    duplicates = 0
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         number = line.strip()
         if number and not number.startswith("#") and (key := compact(number)):
+            duplicates += key in numbers
             numbers.setdefault(key, number)
-    return numbers
+    return numbers, duplicates
 
 
 def result_path(directory, key):
@@ -79,7 +84,7 @@ def result_path(directory, key):
     return directory / f"oem-{stem}.json"
 
 
-def completed(path, key, country):
+def completed(path, key, country, store):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
@@ -92,21 +97,9 @@ def completed(path, key, country):
     if result.get("status") == "no_match":
         return not articles
     return result.get("status") in {"matched", "review"} and bool(articles) and all(
-        isinstance(article, dict) and article.get("article") and article.get("source_url")
+        isinstance(article, dict) and store.complete(article)
         for article in articles
     )
-
-
-def save_result(path, payload):
-    stream = NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False)
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def catalogue_url(base, href):
@@ -379,6 +372,19 @@ class Catalogue:
         }
 
 
+def handle_failure(error, browser, output):
+    if isinstance(error, AccessDenied):
+        return "Stopped because ZF denied access or limited requests."
+    if isinstance(error, (InvalidSessionIdException, NoSuchWindowException)):
+        return "Chrome session ended. Unfinished lookups remain pending."
+    if isinstance(error, TimeoutException):
+        try:
+            (output / "latest-timeout.html").write_text(browser.page_source, encoding="utf-8")
+        except (OSError, WebDriverException) as capture_error:
+            print(f"Could not save timeout page: {capture_error}", file=sys.stderr)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="Look up SACHS articles for an OEM text list in the ZF catalogue.")
     inputs = parser.add_mutually_exclusive_group()
@@ -393,68 +399,93 @@ def main():
         parser.error("--country must be a two-letter market code")
     if args.oem is not None and not compact(args.oem):
         parser.error("--oem requires an OE number")
-    oems = {compact(args.oem): args.oem} if args.oem else read_oems(args.oems)
+    if args.oem:
+        oems, duplicates = {compact(args.oem): args.oem}, 0
+    else:
+        oems, duplicates = read_oems(args.oems)
     if not oems:
         parser.error(f"{args.oems} does not contain any OEM numbers")
 
+    store = ArticleStore(args.output, market=country, distinguish_urls=True)
     pending = []
     for key, oem in oems.items():
         path = result_path(args.output, key)
-        if not completed(path, key, country):
+        if not completed(path, key, country, store):
             pending.append((key, oem, path))
-    print(f"{len(oems) - len(pending)}/{len(oems)} OEMs already complete.", flush=True)
-    if not pending:
-        return 0
-    args.output.mkdir(parents=True, exist_ok=True)
-
-    options = Options()
-    if not args.visible:
-        options.add_argument("--headless=new")
-    options.add_argument("--window-size=1440,1000")
-    failed = 0
-    consecutive = 0
-    cache = {}
-    with webdriver.Chrome(options=options) as browser:
-        browser.set_page_load_timeout(30)
-        catalogue = Catalogue(browser, country)
-        catalogue.use_form = args.visible
-        for key, oem, path in pending:
-            try:
-                search_url, links = catalogue.find_articles(key)
+    with CollectionRun(args.output, "SACHS", [oem for _, oem, _ in pending],
+                       skipped=len(oems) - len(pending), duplicates=duplicates) as run:
+        if not pending:
+            return 0
+        options = Options()
+        if not args.visible:
+            options.add_argument("--headless=new")
+        options.add_argument("--window-size=1440,1000")
+        other_brands = set()
+        with webdriver.Chrome(options=options) as browser:
+            browser.set_page_load_timeout(30)
+            catalogue = Catalogue(browser, country)
+            catalogue.use_form = args.visible
+            consecutive = 0
+            for key, oem, path in pending:
+                run.begin(oem)
                 articles = []
+                errors = []
+                stop_reason = None
+                try:
+                    search_url, links = catalogue.find_articles(key)
+                except (CatalogueError, WebDriverException) as error:
+                    errors.append(run.failure(error, browser=browser, context="searching catalogue"))
+                    stop_reason = handle_failure(error, browser, args.output)
+                    links = {}
+
+                saved = reused = 0
                 for url, number in links.items():
-                    if url not in cache:
-                        cache[url] = catalogue.collect_article(url, number)
-                    if (article := cache[url]) is not None:
+                    if url in other_brands:
+                        continue
+                    try:
+                        article = store.read(number, url)
+                        if article is None:
+                            article = catalogue.collect_article(url, number)
+                            if article is None:
+                                other_brands.add(url)
+                                continue
+                            store.save(article, browser.page_source)
+                            saved += 1
+                        else:
+                            reused += 1
+                        store.save_photos(article)
                         exact_oe = any(compact(value) == key for values in article["oe_numbers"].values()
                                        for value in values)
                         articles.append(article | {"exact_oe_reference": exact_oe})
+                    except (CatalogueError, WebDriverException, OSError, ValueError) as error:
+                        errors.append(run.failure(error, browser=browser, context=f"capturing article {number} at {url}"))
+                        stop_reason = handle_failure(error, browser, args.output)
+                        if stop_reason:
+                            break
+                if errors:
+                    run.record("failed", articles=saved, articles_skipped=reused, detail=errors[0])
+                    consecutive += 1
+                    if stop_reason:
+                        run.note(stop_reason)
+                        break
+                    if consecutive >= FAILURE_LIMIT:
+                        run.note(f"Stopped after {consecutive} consecutive failed lookups. "
+                                 "Unfinished lookups remain pending.")
+                        break
+                    continue
+                consecutive = 0
                 status = "no_match"
                 if articles:
                     status = "matched" if any(article["exact_oe_reference"] for article in articles) else "review"
-                save_result(path, {"oem": oem, "oem_key": key, "country": country,
-                                   "search_url": search_url, "status": status, "articles": articles})
-                consecutive = 0
-                print(f"{oem}: {status}, {len(articles)} SACHS article(s).", flush=True)
-            except (InvalidSessionIdException, NoSuchWindowException):
-                print("Chrome session ended. Unfinished lookups remain pending.", file=sys.stderr)
-                return 1
-            except (CatalogueError, WebDriverException) as error:
-                if isinstance(error, TimeoutException):
-                    (args.output / "latest-timeout.html").write_text(browser.page_source, encoding="utf-8")
-                failed += 1
-                consecutive += 1
-                reason = error.msg if isinstance(error, WebDriverException) else str(error)
-                detail = (reason or type(error).__name__).strip().partition("\n")[0]
-                print(f"{oem}: pending. {detail}", file=sys.stderr, flush=True)
-                if isinstance(error, AccessDenied):
-                    print("Stopped because ZF denied access or limited requests.", file=sys.stderr)
-                    break
-                if consecutive >= FAILURE_LIMIT:
-                    print(f"Stopped after {consecutive} consecutive failed lookups. "
-                          "Unfinished lookups remain pending.", file=sys.stderr)
-                    break
-    return int(bool(failed))
+                write_json(path, {"oem": oem, "oem_key": key, "country": country,
+                                  "search_url": search_url, "status": status, "articles": articles})
+                detail = ""
+                if status == "review":
+                    detail = "SACHS articles found without an exact OE reference"
+                elif links and status == "no_match":
+                    detail = "Catalogue returned other brands only"
+                run.record(status, articles=saved, articles_skipped=reused, detail=detail)
+    return int(bool(run.counts["failed"]))
 
 
 if __name__ == "__main__":

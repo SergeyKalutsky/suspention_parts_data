@@ -32,7 +32,7 @@
     {% set target = link(item.code) %}
     <a href="{{ target }}" hx-get="{{ target }}" hx-target="#work" hx-push-url="true" {% if article.code==item.code %}aria-current="page"{% endif %}>
       <div class="article-summary">
-        <strong>{{ item.code }}</strong>
+        <strong>{{ item.code }}{% if item.checked %} <b class="checked-mark" title="Checked" aria-label="Checked">✓</b>{% endif %}</strong>
         <small class="count{{ ' empty' if not item.aftermarket and not item.oe_count }}">{{ item.aftermarket }} aftermarket · {{ item.oe_count }} OEM</small>
       </div>
       <span>{{ item.application or groups[item.code[:3]] }}</span>
@@ -50,7 +50,15 @@
     {% if article.photos %}<button class="thumb" @click="openPhoto" data-index="0" aria-label="Enlarge photo" title="{{ article.photos[0].scope }}"><img src="/photos/{{ article.photos[0].photo_id }}" alt=""><small>{{ article.photos[0].origin|replace(' catalog','') }}</small></button>{% endif %}
     <div class="identity">
       <small>{{ groups[code[:3]] }} · Order row {{ article.order_row }}</small>
-      <h1>{{ code }}</h1>
+      <form class="article-check" action="{{ update_url }}" method="post" hx-post="{{ update_url }}"
+            hx-target="#work" hx-replace-url="true" hx-disabled-elt="find button">
+        <h1>{{ code }}</h1>
+        <input type="hidden" name="action" value="check">
+        <input type="hidden" name="tab" value="{{ tab }}">
+        {% if product %}<input type="hidden" name="cross" value="{{ request.args.get('cross') }}">{% endif %}
+        <button type="submit" name="checked" value="{{ 0 if article.checked else 1 }}"
+                role="checkbox" aria-checked="{{ article.checked|lower }}">Checked</button>
+      </form>
       {% for pair in article.assemblies if pair.status=='confirmed' %}
       <a class="reference" href="{{ url_for('workspace', code=pair.parent if code==pair.child else pair.child, tab='assemblies') }}">{{ 'Part of ' ~ pair.parent if code==pair.child else 'Contains ' ~ pair.child }}</a>
       {% endfor %}
