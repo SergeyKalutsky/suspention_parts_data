@@ -25,12 +25,18 @@
     {{ pictures(article.photos,0,'No factory photo available') }}
     <h3>Technical information</h3>{{ facts(article.tech_info) }}
     <h3>GS OE numbers</h3>
-    {% for row in sections.oe %}<p>{{ row.label }} <b>{{ row.value }}</b> <small>{{ row.claims[0].status|replace('_',' ') }}</small></p>{% else %}<small>No OE numbers.</small>{% endfor %}
+    {% for row in sections.oe %}{% set oe = row.claims[0] %}
+      <p>{{ row.label }} <b>{{ row.value }}</b> {{ factory_badge(oe.suppliers) }}
+        <span class="badge {{ oe.status }}">{{ {'confirmed':'Approved','needs_review':'Pending','candidate':'Reported'}.get(oe.status,oe.status|capitalize) }}</span></p>
+    {% else %}<small>No OE numbers.</small>{% endfor %}
     <h3>Applications</h3>{{ facts(article.applications) }}
   </section>
   <section>
     <h2>{{ product.scope }}</h2>
     {% if product.cross.matching_oes %}<p>Matching OEs · <b>{{ product.cross.matching_oes|join(', ') }}</b></p>{% endif %}
+    {% for number,suppliers in product.cross.match_sources.items() %}
+      <div><small>{{ suppliers|join(', ') }} → OE {{ number }} → {{ product.scope }}</small></div>
+    {% endfor %}
     {% if product.cross.former_oes %}<p class="former">Former OEs · {{ product.cross.former_oes|join(', ') }}</p>{% endif %}
     {{ pictures(product.photos,article.photos|length,'No photo for this aftermarket article') }}
     <form class="match-form" method="post" action="{{ update_url }}">
@@ -46,6 +52,7 @@
       {% endfor %}
       {% for o in product.existing %}
         <div><span>{{ o.brands|join(' / ') }} <b>{{ o.number }}</b></span>
+          {{ factory_badge(o.suppliers) }}
           {% for status in o.statuses %}<span class="badge {{ status }}">{{ {'confirmed':'Approved','rejected':'Rejected','needs_review':'Pending','candidate':'Reported'}.get(status,status|capitalize) }}</span>{% endfor %}
           <small>{{ o.basis }}</small></div>
       {% endfor %}

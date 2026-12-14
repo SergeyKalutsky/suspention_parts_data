@@ -58,7 +58,9 @@ Run `python catalog/catalog.py queues` to rebuild the six `oems.txt` files from 
 
 Run `python catalog/catalog.py rematch` after copying captures to the project. This indexes local supplier records, including unlinked products, and checks all compatible GS articles. The command also uses the existing database evidence and imported Voltage listings. Repeat runs preserve decisions and avoid duplicate links. No supplier website is queried.
 
-The Aftermarket tab shows every matching GS OE. Factory, YOUKEY, Linyi Tianyi and manually entered GS numbers participate immediately. OEs proposed by an aftermarket match enter matching on separate approval. Rejected, replaced and assembly-routed numbers stop supporting the original article. Type, position and make restrictions still apply. Miessler utility numbers and shared Voltage listings can both establish aftermarket matches.
+Only active OE numbers recorded by YOUKEY, Linyi Tianyi or the factory order can establish aftermarket matches. The blue Factory badge identifies their origin even after rejection or a brand or formatting edit. A different number needs its own factory evidence. Approved aftermarket OEs and manual additions cannot create further matches on their own. Confirmed assembly routing transfers supplier references to the parent. Type, position and make restrictions still apply.
+
+The OE Source column shows the original import and other articles listing the same number. Follow an article link to see its supporting factory OE. Shared Voltage listings and Miessler utility references are identified separately.
 
 Former numbers appear in red. When the last supporting number goes away, the row becomes archived and drops out of active counts, search and approval. Restoring a supporting number reactivates the same claim with its review history. Direct order-code listings that never had an OE overlap retain their independent source and are labeled separately.
 

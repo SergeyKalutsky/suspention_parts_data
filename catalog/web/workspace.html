@@ -1,4 +1,26 @@
 {% from 'edit.html' import editor, edit_button %}
+{% macro factory_badge(names) %}
+  {% if names %}<span class="factory-badge" title="{{ names|join(', ') }}"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 14V2h3v6l5-3v3l6-3v9H1Zm3-3v1h1v-1Zm4 0v1h1v-1Zm4 0v1h1v-1Z" fill-rule="evenodd"/></svg>Factory</span>{% endif %}
+{% endmacro %}
+{% macro cross_sources(c) %}
+  {% for ref in c.added_from %}
+    <small>Added from {{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}</small>
+  {% endfor %}
+  {% if c.cross_sources %}
+    <details class="cross-sources" {% if not c.suppliers %}open{% endif %}>
+      <summary>{{ c.cross_sources|length }} aftermarket article{{ 's' if c.cross_sources|length != 1 }}</summary>
+      {% for group in c.cross_sources|groupby('basis') %}
+        <small>{{ group.grouper }}</small>
+        {% for ref in group.list %}
+          <div>{{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}
+            {% if ref.status!='confirmed' %}<small>{{ {'candidate':'Reported','needs_review':'Pending'}.get(ref.status,ref.status|capitalize) }}</small>{% endif %}
+            {% if not c.suppliers and ref.matching_oes %}<small>via {{ ref.matching_oes|join(', ') }}</small>{% endif %}
+          </div>
+        {% endfor %}
+      {% endfor %}
+    </details>
+  {% endif %}
+{% endmacro %}
 {% set rows = data.articles %}
 {% macro jump(url, label, cls='', current=false) %}
 <a href="{{ url }}" hx-get="{{ url }}" hx-target="#work" hx-push-url="true" class="{{ cls }}" {% if current %}aria-current="page"{% endif %}>{{ label }}</a>
@@ -83,7 +105,8 @@
     </tr></thead><tbody>
     {% if tab=='sources' %}
       {% for c,e in sections.sources %}
-      <tr><td>{{ e.origin }}</td><td>#{{ c.id }} · {{ c.field or c.brand }} {{ c.value or c.number }}</td><td>{{ e.locator }}
+      <tr><td>{{ e.origin }}</td><td>#{{ c.id }} · {{ c.field or c.brand }} {{ c.value or c.number }} {{ factory_badge(c.suppliers) }}</td><td>{{ e.locator }}
+        {% if loop.changed(c.id) %}{{ cross_sources(c) }}{% endif %}
         <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details></td></tr>
       {% endfor %}
     {% else %}
@@ -92,6 +115,7 @@
         <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
           {% else %}<strong>{{ row.value }}</strong>{% endif %}
         {% for c in row.claims %}
+          {% if c.kind=='oe' %}{{ factory_badge(c.suppliers) }}{% endif %}
           {% if c.kind in ['oe','technical','application'] %}
             {{ edit_button(c,c.kind=='oe' and c.search_key|upper in article.assemblies|map(attribute='numbers')|sum(start=[])) }}
           {% endif %}
@@ -108,9 +132,9 @@
         {% endfor %}</td>
         {% if tab=='aftermarket' %}
         <td class="oe-links">
-          {% for n in row.matching_oes %}<span>{{ n }}</span>{% endfor %}
+          {% for n in row.matching_oes %}<span title="OE reported by {{ row.match_sources[n]|join(', ') }}">{{ n }}</span>{% endfor %}
           {% if row.former_oes %}<small class="former">Former OEs · {{ row.former_oes|join(', ') }}</small>
-          {% elif not row.matching_oes %}<small>Direct listing · no OE overlap</small>{% endif %}
+          {% elif not row.matching_oes and not row.archived %}<small>Direct listing · no OE overlap</small>{% endif %}
         </td>
         {% endif %}
         <td>{% if row.archived %}<span class="badge rejected">Archived</span><small>No active OE match</small>
@@ -118,9 +142,10 @@
           {% if row.claims|length > 1 %}<small>#{{ c.id }}</small>{% endif %}
           <span class="badge {{ c.status }}">{{ 'Approved' if tab in ['oe','aftermarket'] and c.status=='confirmed' else {'needs_review':'Pending','candidate':'Reported'}.get(c.status,c.status|capitalize) }}</span>
           {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}{% endif %}</td>
-        <td>{% for c in row.claims %}{% for e in c.evidence if e.origin=='Matched aftermarket' %}
-          {{ jump(link(code,'aftermarket',e.raw.cross_id),e.raw.article,'reference') }}<small>{{ e.raw.basis }}</small>
-        {% endfor %}{% endfor %}<details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
+        <td>{% for c in row.claims %}
+          {% if c.suppliers %}<strong>{{ c.suppliers|join(', ') }}</strong>{% endif %}
+          {{ cross_sources(c) }}
+        {% endfor %}<details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
           {% for c in row.claims %}{% for e in c.evidence %}<small>#{{ c.id }} · {{ e.origin }} · {{ e.locator }}</small>
           <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
         </details></td>
@@ -135,11 +160,12 @@
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
               </button>
             {% else %}
-              {% for status,label,path in [('confirmed','Approve','M4 12l5 5L20 6'),('rejected','Reject','M6 6l12 12M6 18L18 6')] %}
-              <button type="button" value="{{ status }}" data-review="{{ target }}" title="{{ label }}" aria-label="{{ label }} {{ target }}">
-                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="{{ path }}"/></svg>
+              <button type="submit" name="status" value="confirmed" title="Approve" aria-label="Approve {{ target }}">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
               </button>
-              {% endfor %}
+              <button type="button" value="rejected" data-review="{{ target }}" title="Reject" aria-label="Reject {{ target }}">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg>
+              </button>
             {% endif %}
           </form>
         {% endfor %}</td>

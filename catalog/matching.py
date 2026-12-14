@@ -7,7 +7,7 @@ import zlib
 from catalog import ROOT, add_claim, add_source, compact, encode, normalize, original_numbers, spaced_oe, tidy
 from import_collection import FOLDERS, TYPES, prepare, utility_matches
 from specialists import SPECIALISTS, add_article, brand_family, matching_articles
-from workflow import gs_ids
+from workflow import gs_ids, supplier_sources
 
 
 def initialize(db):
@@ -61,13 +61,13 @@ def register(db, captures):
 
 def references(db):
     visible = gs_ids(db)
+    suppliers = supplier_sources(db)
     index = defaultdict(lambda: defaultdict(set))
     numbers = {}
-    for cid, code, key, brand, number, status, origin in db.execute("""
-        SELECT c.id,c.gs_code,c.search_key,c.label,c.value,c.status,s.origin
-        FROM catalog_claim c JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id
+    for cid, code, key, brand, number in db.execute("""
+        SELECT c.id,c.gs_code,c.search_key,c.label,c.value FROM catalog_claim c
         WHERE c.kind='oe' AND c.status!='rejected' ORDER BY c.id"""):
-        if cid not in visible or not key or (origin == "Matched aftermarket" and status != "confirmed"):
+        if cid not in visible or not key or (code, key) not in suppliers:
             continue
         index[key][code].add(brand_family(brand))
         numbers[code, key] = number
@@ -204,9 +204,16 @@ def archived_ids(db):
 
 
 def annotate(db, code, claims):
+    suppliers = supplier_sources(db, code)
     for c in claims.values():
+        if c["kind"] == "oe":
+            originals = suppliers.get((code, c["search_key"]), [])
+            c["suppliers"] = sorted({r["origin"] for r in originals})
+            for r in originals:
+                if r["claim_id"] != c["id"] and c["qualifiers"].get("gs_edit"):
+                    c["evidence"].append(dict(r, raw=json.loads(r["raw"])))
         if c["kind"] == "aftermarket":
-            c.update(matching_oes=[], former_oes=[], archived=False)
+            c.update(matching_oes=[], former_oes=[], match_sources={}, archived=False)
     if not available(db):
         return
     spellings = {}
@@ -214,6 +221,9 @@ def annotate(db, code, claims):
         SELECT m.claim_id,m.search_key,coalesce(max(CASE WHEN active THEN m.number END),max(m.number)),max(active)
         FROM aftermarket_oe m JOIN claim c ON c.id=m.claim_id WHERE c.gs_code=?
         GROUP BY m.claim_id,m.search_key ORDER BY m.search_key""", (code,)):
+        if (code, key) not in suppliers:
+            claims[cid]["archived"] = True
+            continue
         # Older match rows contain the GS spelling. Recover supplier text from evidence.
         if cid not in spellings:
             numbers = []
@@ -225,7 +235,10 @@ def annotate(db, code, claims):
                     numbers.extend(raw.get("utility_numbers", []))
                     numbers.extend(ref["number"] for ref in raw.get("matched_oe", []))
             spellings[cid] = original_numbers(numbers)
-        claims[cid]["matching_oes" if active else "former_oes"].append(spellings[cid].get(key, number))
+        value = spellings[cid].get(key, number)
+        claims[cid]["matching_oes" if active else "former_oes"].append(value)
+        if active:
+            claims[cid]["match_sources"][value] = sorted({r["origin"] for r in suppliers[code, key]})
     for c in claims.values():
-        if c.get("former_oes") and not c["matching_oes"]:
-            c["archived"] = True
+        if c["kind"] == "aftermarket":
+            c["archived"] = bool(c["archived"] or c["former_oes"]) and not c["matching_oes"]

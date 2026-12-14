@@ -204,6 +204,7 @@ def article_view(article):
             for row in rows:
                 row["claims"].sort(key=lambda c: c["archived"])
                 row["archived"] = all(c["archived"] for c in row["claims"])
+                row["match_sources"] = {n: names for c in row["claims"] for n, names in c["match_sources"].items()}
                 for field in ("matching_oes", "former_oes"):
                     numbers = original_numbers(n for c in row["claims"] for n in c[field])
                     if field == "former_oes":

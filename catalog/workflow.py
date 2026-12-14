@@ -36,6 +36,27 @@ def gs_ids(db):
     return ids
 
 
+def supplier_sources(db, code=None):
+    """Original supplier evidence by GS article and normalized OE, independent of edits."""
+    routes = assemblies.routes(db)
+    codes = {code} | {child for child, _, parent in routes if parent == code}
+    sources = defaultdict(list)
+    query = """SELECT c.gs_code,x.search_key,e.claim_id,s.origin,s.location,s.revision,e.locator,e.raw
+               FROM original_cross_reference x JOIN claim c ON c.id=x.claim_id
+               JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id
+               WHERE c.kind='oe' AND s.origin IN (?,?,?)"""
+    params = FACTORY
+    if code:
+        query += " AND c.gs_code IN (" + ",".join("?" for _ in codes) + ")"
+        params += tuple(codes)
+    for row in db.execute(query, params):
+        sources[row["gs_code"], row["search_key"]].append(row)
+    for child, key, parent in routes:
+        if (child, key) in sources:
+            sources[parent, key].extend(sources[child, key])
+    return sources
+
+
 def gs_only(db, article):
     ids = gs_ids(db)
     article["assemblies"] = assemblies.links(db, article["code"])
@@ -48,11 +69,24 @@ def gs_only(db, article):
             c["evidence"] = [e for e in c["evidence"] if e["origin"] in GS_ORIGINS]
         return True
 
+    # Read shared listing references before projecting the article onto GS fields.
+    products = [comparison(article, c["id"]) for group in article["aftermarket_cross_references"]
+                for c in group]
+    original = {c["id"]: c for group in article["original_cross_references"] for c in group}
     for key in ("tech_info", "applications"):
         article[key] = [c for c in article[key] if keep(c)]
     article["photos"] = [p for p in article["photos"] if p["origin"] in FACTORY]
     article["original_cross_references"] = [[c] for group in article["original_cross_references"]
                                             for c in group if keep(c)]
+    for c, in article["original_cross_references"]:
+        prior = c
+        while prior["qualifiers"].get("gs_edit"):
+            previous = next((e["raw"].get("replaces") for e in prior["evidence"] if e["origin"] == MANUAL), None)
+            prior = original.get(previous)
+            if not prior or prior["search_key"] != c["search_key"] or prior["id"] >= c["id"]:
+                break
+            c["evidence"].extend(e for e in prior["evidence"] if e["origin"] == MATCHED)
+    link_sources(article, products)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='oe_annotation'").fetchone():
         notes = {r["claim_id"]: dict(r) for r in db.execute("""
             SELECT a.* FROM oe_annotation a JOIN claim c ON c.id=a.claim_id WHERE c.gs_code=?
@@ -61,6 +95,30 @@ def gs_only(db, article):
             if c["id"] in notes:
                 c["annotation"] = notes[c["id"]]
     return article
+
+
+def link_sources(article, products):
+    """List corroborating articles separately from the evidence that created a GS claim."""
+    by_key = defaultdict(list)
+    for c, in article["original_cross_references"]:
+        if c["kind"] == "oe":
+            by_key[c["search_key"]].append(c)
+            c["cross_sources"] = []
+            c["added_from"] = [e["raw"] for e in c["evidence"] if e["origin"] == MATCHED]
+    for product in products:
+        cross = product["cross"]
+        refs = {compact(n): [] for n in product["utilities"]}
+        for o in product["offers"].values():
+            refs.setdefault(compact(o["number"]), []).append(o)
+        for key, offers in refs.items():
+            for c in by_key.get(key, []):
+                offer = next((o for o in offers if compatible_make(c["brand"], o["brand"])), None)
+                if offers and not offer:
+                    continue
+                c["cross_sources"].append(dict(
+                    cross_id=cross["id"], article=product["scope"], matching_oes=cross["matching_oes"],
+                    basis=offer["basis"] if offer else "Utility number",
+                    status="archived" if cross["archived"] else cross["status"]))
 
 
 def comparison(article, cross_id):
@@ -203,17 +261,31 @@ def prepare_offers(article, product):
             if c["kind"] == "oe":
                 known[c["search_key"]].append(c)
     product["existing"] = []
+    direct = {compact(o["number"]) for o in product["offers"].values()}
     for token, offer in list(product["offers"].items()):
         key = compact(offer["number"])
         if key in routed:
             del product["offers"][token]
             continue
-        statuses = {c["status"] for c in known[key] if compatible_make(c["brand"], offer["brand"])}
-        if statuses:
-            product["existing"].append(dict(offer, statuses=sorted(statuses)))
+        compatible = [c for c in known[key] if compatible_make(c["brand"], offer["brand"])]
+        if compatible:
+            product["existing"].append(dict(offer, statuses=sorted({c["status"] for c in compatible}),
+                                            suppliers=compatible[0]["suppliers"]))
             del product["offers"][token]
         else:
             offer["former"] = key in former
+
+    # Utility lists also contain aftermarket codes. Show only demonstrated
+    # OE matches, read-only, without creating selectable OE proposals.
+    matched = {compact(n) for n in product["cross"]["matching_oes"]}
+    for number in product["utilities"]:
+        key = compact(number)
+        if key in direct or key in routed or (key not in matched and key not in former and key not in known):
+            continue
+        statuses = sorted({c["status"] for c in known[key]})
+        product["existing"].append(dict(number=number, brands=[], basis="Utility number",
+                                        statuses=statuses or ["former" if key in former else "matched"],
+                                        suppliers=known[key][0]["suppliers"] if known[key] else []))
 
 
 def match(db, article, product, selected):
