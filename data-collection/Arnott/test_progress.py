@@ -1,9 +1,22 @@
 import unittest
 
-from main import merge_progress
+from unittest.mock import Mock
+
+from main import merge_progress, search_result
 
 
 class ProgressTests(unittest.TestCase):
+    def test_wait_for_every_article_number(self):
+        driver = Mock()
+        row = Mock()
+        driver.find_elements.return_value = [row]
+        number = Mock(text=" ")
+        row.find_elements.side_effect = lambda by, selector: (
+            [number] if "articleNo" in selector else [Mock(text="Valve")])
+        self.assertFalse(search_result(driver, ("css selector", ".ag-row")))
+        number.text = "VB-3491"
+        self.assertEqual(search_result(driver, ("css selector", ".ag-row"))[0]["article"], "VB-3491")
+
     def test_merge_legacy_checkpoints_once(self):
         current = {"completed": ["B", "C"], "pending": None, "unfinished": []}
         archive = {"completed": ["A", "B"]}

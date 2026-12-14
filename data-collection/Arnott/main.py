@@ -281,7 +281,19 @@ def get_vehicles(driver):
 def search_result(driver, rows_locator):
     rows = driver.find_elements(*rows_locator)
     if rows:
-        return rows
+        articles = []
+        for row in rows:
+            def cell(column):
+                cells = row.find_elements(By.CSS_SELECTOR, f'[col-id="{column}"]')
+                return cells[0].text.strip() if cells else ""
+
+            number = cell("articleNo")
+            description = cell("description")
+            if not number or not description:
+                return False
+            articles.append({"row_id": row.get_attribute("row-id"), "article": number,
+                             "description": description, "status": cell("stateText")})
+        return articles
 
     overlays = driver.find_elements(
         By.CSS_SELECTOR, ".ag-overlay-no-rows-center, .ag-overlay-no-rows-wrapper"
@@ -324,23 +336,7 @@ def collect_oem(driver, wait, oem, pages, saved_articles, seen_articles, stats, 
 
     LOGGER.debug("OEM %s returned %d search rows", oem, len(result))
     context["stage"] = "reading search results"
-    articles = []
-
-    for row in result:
-        articles.append({
-            "row_id": row.get_attribute("row-id"),
-            "article": row.find_element(
-                By.CSS_SELECTOR, '[col-id="articleNo"]'
-            ).text,
-            "description": row.find_element(
-                By.CSS_SELECTOR, '[col-id="description"]'
-            ).text,
-            "status": row.find_element(
-                By.CSS_SELECTOR, '[col-id="stateText"]'
-            ).text
-        })
-
-    for article in articles:
+    for article in result:
         row_id = article["row_id"]
         number = article["article"]
         json_path = pages / f"{number}.json"
