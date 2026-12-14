@@ -1,13 +1,16 @@
+from contextlib import closing
 from functools import lru_cache
 import json
 from pathlib import Path
 import re
 
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, url_for
-from workflow import comparison, gs_ids, gs_only, match, review_oe, save_field
+from workflow import comparison, gs_ids, gs_only, match, prepare_offers, review_cross, save_field
 import assemblies
+import matching
+import oe_brands
 
-from catalog import ARTICLE_KINDS, CATEGORIES, DATABASE, GS_CODE, compact, connect, normalize
+from catalog import ARTICLE_KINDS, CATEGORIES, DATABASE, GS_CODE, compact, connect, normalize, original_numbers
 
 
 def cross_groups(records):
@@ -41,13 +44,16 @@ def article_list(db, query):
                          matches=set(), applications=0, manufacturer_codes=0, brands=set(), aftermarket=0)
         for row in db.execute("SELECT * FROM article ORDER BY order_row")
     }
+    archived = matching.archived_ids(db)
     independent = {row[0] for row in db.execute("""
-        SELECT DISTINCT c.gs_code FROM claim c JOIN evidence e ON e.claim_id=c.id
+        SELECT DISTINCT c.gs_code,c.id FROM claim c JOIN evidence e ON e.claim_id=c.id
         JOIN source s ON s.id=e.source_id JOIN catalog_claim v ON v.id=c.id
-        WHERE c.kind='aftermarket' AND s.origin <> 'Voltage catalog' AND v.status <> 'rejected'""")}
+        WHERE c.kind='aftermarket' AND s.origin <> 'Voltage catalog' AND v.status <> 'rejected'""") if row[1] not in archived}
     compact_term = compact(term)
     visible = gs_ids(db)
     for row in db.execute("SELECT * FROM catalog_claim WHERE status <> 'rejected' ORDER BY id"):
+        if row["id"] in archived:
+            continue
         if row["kind"] != "aftermarket" and row["id"] not in visible:
             continue
         if row["kind"] == "identifier" and row["label"] not in {"YOUKEY", "Linyi Tianyi"}:
@@ -137,6 +143,7 @@ def article_detail(db, gs_code):
         (gs_code,),
     ):
         claims[row["claim_id"]]["evidence"].append(dict(row, raw=json.loads(row["raw"])))
+    matching.annotate(db, gs_code, claims)
     tables = {"tech_info": [], "original_cross_references": [], "aftermarket_cross_references": [],
               "applications": []}
     for claim in claims.values():
@@ -194,7 +201,18 @@ def article_view(article):
                              value=first.get("number", first.get("value")),
                              claims=claims, origins=sorted(origins)))
         if key == "aftermarket":
-            rows.sort(key=lambda r: (r["label"].casefold(), r["value"]))
+            for row in rows:
+                row["claims"].sort(key=lambda c: c["archived"])
+                row["archived"] = all(c["archived"] for c in row["claims"])
+                for field in ("matching_oes", "former_oes"):
+                    numbers = original_numbers(n for c in row["claims"] for n in c[field])
+                    if field == "former_oes":
+                        for active in row["matching_oes"]:
+                            numbers.pop(compact(active), None)
+                    row[field] = sorted(numbers.values())
+                statuses = {c["status"] for c in row["claims"] if not c["archived"]}
+                row["status"] = next(iter(statuses)) if len(statuses) == 1 else "mixed"
+            rows.sort(key=lambda r: (r["archived"], r["status"] == "rejected", r["label"].casefold(), r["value"]))
         if key == "oe":
             rows.sort(key=lambda r: (r["claims"][0]["status"] == "rejected", -len(r["origins"])))
         tabs[key] = rows
@@ -208,6 +226,8 @@ def create_app(db_path=DATABASE):
     app = Flask(__name__, template_folder="web")
     app.config.update(TRUSTED_HOSTS=["127.0.0.1", "localhost"], MAX_CONTENT_LENGTH=262144)
     db_path = Path(db_path).resolve()
+    with closing(connect(db_path)) as conn, conn:
+        oe_brands.initialize(conn)
 
     def db():
         if "db" not in g:
@@ -290,16 +310,21 @@ def create_app(db_path=DATABASE):
                     abort(400, str(exc))
                 tab = "assemblies"
             elif action == "match":
+                prepare_offers(article, product)
                 match(conn, article, product, set(request.form.getlist("oe")))
                 tab = "oe" if request.form.getlist("oe") else "aftermarket"
-            elif action == "oe":
-                review_oe(conn, article, claim_id, request.form.get("status"), request.form.get("note", ""))
-                tab = "oe"
+            elif action in {"oe", "aftermarket"}:
+                review_cross(conn, article, action, claim_id, request.form.get("status"), request.form.get("note", ""))
+                tab = action
             elif action == "save":
                 save_field(conn, article, request.form)
                 tab = {"oe": "oe", "technical": "tech", "application": "fitment"}[request.form["kind"]]
             else:
                 abort(400)
+            if action == "assembly":
+                matching.sync(conn, {parent, child})
+            elif action in {"oe", "match"} or request.form.get("kind") == "oe":
+                matching.sync(conn, {code})
         listing.cache_clear()
         filters = {k: request.args[k] for k in ("q", "gap", "category") if request.args.get(k)}
         return redirect(url_for("workspace", code=code, tab=tab, **filters), code=303)
@@ -328,8 +353,7 @@ def create_app(db_path=DATABASE):
         product = comparison(full, request.args.get("cross", type=int)) if full and "cross" in request.args else None
         article = gs_only(db(), full) if full else None
         if article and product:
-            routed = {compact(n) for a in article["assemblies"] if a["child"] == code for n in a["numbers"]}
-            product["offers"] = {k:v for k,v in product["offers"].items() if compact(v["number"]) not in routed}
+            prepare_offers(article, product)
         index = codes.index(code) if code in codes else None
         filters = {k: request.args[k] for k in ("q", "gap", "category") if request.args.get(k)}
 
@@ -341,6 +365,7 @@ def create_app(db_path=DATABASE):
                                groups=GROUPS, gaps=GAPS, filters=filters, data=data,
                                article=article, index=index, tab=tab, link=link, tabs=TABS,
                                models=applications() if tab == "assemblies" else {},
+                               brands=oe_brands.choices(db()) if tab == "oe" else [],
                                product=product, update_url=url_for("update", code=code, **filters) if code else None,
                                sections=article_view(article) if article else {})
 

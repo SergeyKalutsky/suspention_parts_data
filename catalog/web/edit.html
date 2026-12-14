@@ -9,7 +9,7 @@
 </button>
 {% endmacro %}
 
-{% macro editor(tab, target) %}
+{% macro editor(tab, target, brands) %}
 {% set item={'tech':'field','fitment':'application','oe':'OE number'}[tab] %}
 <button type="button" data-editor="{}">+ Add {{ item }}</button>
 <dialog class="editor" aria-labelledby="editor-heading">
@@ -24,7 +24,15 @@
     {% if tab=='oe' %}
     <div class="oe-fields">
       <label>OE number<input name="value" required maxlength="100"></label>
-      <label>Brand (optional)<input name="label" maxlength="160"></label>
+      <brand-picker data-brands='{{ brands|tojson }}'>
+        <label for="oe-brand">Brand (optional)</label>
+        <div class="brand-input">
+          <input id="oe-brand" name="label" maxlength="160" autocomplete="off"
+                 placeholder="Search or type a new brand" aria-describedby="brand-help">
+          <div class="brand-matches" hidden></div>
+        </div>
+        <small id="brand-help">Save adds new brands to the list.</small>
+      </brand-picker>
       <label>OE designation<input name="oe_designation" maxlength="160" placeholder="e.g. насос"></label>
       <label>Relationship to OE
         <select name="scope">

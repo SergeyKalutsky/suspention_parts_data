@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
 
-from catalog import add_claim, add_source, compact, encode, normalize
+from catalog import add_claim, add_source, compact, encode, normalize, original_numbers
 from specialists import brand_family
 import assemblies
+import oe_brands
 
 FACTORY = ("Factory order", "YOUKEY", "Linyi Tianyi")
 MANUAL = "GS edit"
@@ -70,16 +71,20 @@ def comparison(article, cross_id):
     scope = f"{cross['brand']} {cross['number']}"
     voltage = {e["location"] for e in cross["evidence"] if e["origin"] == "Voltage catalog"}
     offers = {}
-    utilities = set()
+    utilities = []
 
     def offer(brand, number, basis, evidence):
         key = compact(number)
         if not key:
             return
-        token = sha256(encode([brand_family(brand), key, basis]).encode()).hexdigest()
+        token = sha256(encode([brand_family(brand), key]).encode()).hexdigest()
         if token in offers:
-            if brand not in offers[token]["brands"]:
-                offers[token]["brands"].append(brand)
+            existing = offers[token]
+            if brand not in existing["brands"]:
+                existing["brands"].append(brand)
+            if (basis == "Article OE" and existing["basis"] != basis) or (
+                    existing["basis"] == basis and existing["number"].isalnum() and not number.isalnum()):
+                existing.update(brand=brand, number=number, basis=basis, evidence=evidence)
             return
         offers[token] = dict(brand=brand, brands=[brand], number=number, basis=basis, evidence=evidence)
 
@@ -89,11 +94,8 @@ def comparison(article, cross_id):
             continue
         for make, numbers in raw.get("oe_numbers", {}).items():
             for n in numbers:
-                offer(make, n, "Article OE", evidence)
-        utilities.update(raw.get("utility_numbers", []))
-        if raw.get("utility_numbers"):
-            for ref in raw.get("matched_oe", []):
-                offer(ref["brand"], ref["number"], "Utility match", evidence)
+                offer(make, n, "Voltage listing" if raw.get("voltage_listing") else "Article OE", evidence)
+        utilities.extend(raw.get("utility_numbers", []))
 
     def belongs(c):
         return c["qualifiers"].get("catalogue_article") == scope
@@ -103,14 +105,15 @@ def comparison(article, cross_id):
 
     for group in article["original_cross_references"]:
         for c in group:
-            if c["kind"] == "oe" and c["status"] != "rejected" and parent(c):
+            if c["kind"] == "oe" and parent(c):
                 for e in c["evidence"]:
                     if e["origin"] == "Voltage catalog" and e["location"] in voltage:
                         offer(c["brand"], c["number"], "Voltage listing", e)
 
     photo_scopes = {normalize(scope + " cross-reference"), normalize("Voltage cross-reference: " + scope)}
     photos = [p for p in article["photos"] if normalize(p["scope"]) in photo_scopes]
-    return dict(cross=cross, scope=scope, photos=photos, offers=offers, utilities=sorted(utilities),
+    return dict(cross=cross, scope=scope, photos=photos, offers=offers,
+                utilities=sorted(original_numbers(utilities).values()),
                 tech=[c for c in article["tech_info"] if belongs(c)],
                 applications=[c for c in article["applications"] if belongs(c)],
                 listing=[c for k in ("tech_info", "applications") for c in article[k] if parent(c)],
@@ -154,6 +157,8 @@ def save_field(db, article, form):
         raise BadRequest("Enter a field and value.")
     claims = gs_claims(article)
     old_id = form.get("old", type=int)
+    if kind == "oe" and label != claims.get(old_id, {}).get("brand"):
+        label = oe_brands.register(db, label)
     raw = dict(label=label, value=value, editor=getuser())
     if old_id:
         old = claims.get(old_id)
@@ -189,9 +194,31 @@ def compatible_make(a, b):
     return not a or not b or brand_family(a) == brand_family(b)
 
 
+def prepare_offers(article, product):
+    routed = {compact(n) for a in article["assemblies"] if a["child"] == article["code"] for n in a["numbers"]}
+    former = {compact(n) for n in product["cross"]["former_oes"]}
+    known = defaultdict(list)
+    for group in article["original_cross_references"]:
+        for c in group:
+            if c["kind"] == "oe":
+                known[c["search_key"]].append(c)
+    product["existing"] = []
+    for token, offer in list(product["offers"].items()):
+        key = compact(offer["number"])
+        if key in routed:
+            del product["offers"][token]
+            continue
+        statuses = {c["status"] for c in known[key] if compatible_make(c["brand"], offer["brand"])}
+        if statuses:
+            product["existing"].append(dict(offer, statuses=sorted(statuses)))
+            del product["offers"][token]
+        else:
+            offer["former"] = key in former
+
+
 def match(db, article, product, selected):
     cross = product["cross"]
-    if cross["status"] == "rejected" or not selected <= product["offers"].keys():
+    if cross.get("archived") or cross["status"] == "rejected" or not selected <= product["offers"].keys():
         raise BadRequest("Invalid selection.")
     if cross["status"] != "confirmed":
         decision(db, cross["id"], "confirmed", "Matched aftermarket article " + product["scope"])
@@ -225,10 +252,12 @@ def match(db, article, product, selected):
             known[key].append(dict(id=claim_id, brand=make, status="needs_review"))
 
 
-def review_oe(db, article, claim_id, status, note=""):
-    claim = gs_claims(article).get(claim_id)
-    if not claim or claim["kind"] != "oe" or status not in {"confirmed", "rejected", "needs_review"}:
-        raise BadRequest("Invalid OE review.")
+def review_cross(db, article, kind, claim_id, status, note=""):
+    groups = article["aftermarket_cross_references" if kind == "aftermarket" else "original_cross_references"]
+    claim = next((c for group in groups for c in group if c["id"] == claim_id), None)
+    if (not claim or claim["kind"] != kind or claim.get("archived")
+            or status not in {"confirmed", "rejected", "needs_review"}):
+        raise BadRequest("Invalid cross-reference review.")
     note = note.strip()
     if len(note) > 4000:
         raise BadRequest("Review note must be at most 4000 characters.")

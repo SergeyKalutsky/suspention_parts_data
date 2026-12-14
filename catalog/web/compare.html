@@ -17,7 +17,7 @@
 {% endmacro %}
 <div class="compare-head">
   {{ jump(link(code,'aftermarket'),'← All crosses') }} <strong>{{ product.scope }}</strong>
-  {% if product.cross.status=='confirmed' %}<span class="badge confirmed">Matched</span>{% endif %}
+  {% if product.cross.archived %}<span class="badge rejected">Archived · no active OE match</span>{% elif product.cross.status=='confirmed' %}<span class="badge confirmed">Matched</span>{% endif %}
 </div>
 <div class="compare">
   <section>
@@ -30,20 +30,31 @@
   </section>
   <section>
     <h2>{{ product.scope }}</h2>
+    {% if product.cross.matching_oes %}<p>Matching OEs · <b>{{ product.cross.matching_oes|join(', ') }}</b></p>{% endif %}
+    {% if product.cross.former_oes %}<p class="former">Former OEs · {{ product.cross.former_oes|join(', ') }}</p>{% endif %}
     {{ pictures(product.photos,article.photos|length,'No photo for this aftermarket article') }}
     <form class="match-form" method="post" action="{{ update_url }}">
       <input type="hidden" name="action" value="match"><input type="hidden" name="claim" value="{{ product.cross.id }}">
       <h3>OE numbers for review</h3>
-      <small>Selected numbers go to GS for individual approval. Existing decisions are preserved.</small>
+      {% set selectable = not product.cross.archived and product.cross.status!='rejected' %}
+      {% if selectable and product.offers %}<small>Selected numbers go to GS for individual approval. Existing decisions are preserved.</small>{% endif %}
       <div class="offers">
       {% for token,o in product.offers.items() %}
-        <label><input type="checkbox" name="oe" value="{{ token }}" {{ 'checked' if o.basis=='Article OE' and product.cross.status!='confirmed' }}>
+        <label>{% if selectable %}<input type="checkbox" name="oe" value="{{ token }}" {{ 'checked' if not o.former and o.basis=='Article OE' and product.cross.status!='confirmed' }}>{% endif %}
+        {% if o.former %}<span class="badge">Former</span>{% endif %}
         <span>{{ o.brands|join(' / ') }} <b>{{ o.number }}</b></span><small>{{ o.basis }}</small></label>
-      {% else %}<p>No OE numbers available.</p>{% endfor %}
+      {% endfor %}
+      {% for o in product.existing %}
+        <div><span>{{ o.brands|join(' / ') }} <b>{{ o.number }}</b></span>
+          {% for status in o.statuses %}<span class="badge {{ status }}">{{ {'confirmed':'Approved','rejected':'Rejected','needs_review':'Pending','candidate':'Reported'}.get(status,status|capitalize) }}</span>{% endfor %}
+          <small>{{ o.basis }}</small></div>
+      {% endfor %}
+      {% if not product.offers and not product.existing %}<p>No OE numbers for review.</p>{% endif %}
       </div>
-      {% if product.cross.status!='rejected' %}
-      <button class="primary" type="submit">{{ 'Add selected OEs for review' if product.cross.status=='confirmed' else 'Approve match & queue selected OEs' }}</button>
-      {% else %}<p>Rejected cross</p>{% endif %}
+      {% if product.cross.status=='rejected' %}<p>Rejected cross</p>
+      {% elif selectable and (product.offers or product.cross.status!='confirmed') %}
+      <button class="primary" type="submit">{% if not product.offers %}Approve match{% elif product.cross.status=='confirmed' %}Add selected OEs for review{% else %}Approve match & queue selected OEs{% endif %}</button>
+      {% endif %}
     </form>
     <h3>Technical information</h3>{{ facts(product.tech) }}
     <h3>Applications</h3>{{ facts(product.applications) }}

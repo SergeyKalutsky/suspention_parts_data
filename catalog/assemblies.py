@@ -19,11 +19,13 @@ def available(db):
 
 def discover(db):
     """Keep number overlaps separate from actual component listings."""
+    from matching import archived_ids
+    archived = archived_ids(db)
     series = defaultdict(lambda: defaultdict(set))
     parts = defaultdict(lambda: defaultdict(set))
     extra = defaultdict(lambda: defaultdict(set))
     rows = db.execute("""
-        SELECT c.gs_code,c.kind,c.label,c.value,c.qualifiers,s.origin,e.raw
+        SELECT c.gs_code,c.kind,c.label,c.value,c.qualifiers,s.origin,e.raw,c.id
         FROM catalog_claim c JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id
         WHERE substr(c.gs_code,1,3) IN ('ASC','AVB') AND c.status <> 'rejected'
         AND (c.kind IN ('oe','identifier','aftermarket','oe_text') OR c.label='Voltage component')
@@ -31,7 +33,9 @@ def discover(db):
           JOIN source es ON es.id=ed.source_id WHERE es.origin='GS edit'
           AND json_extract(ed.raw,'$.replaces') IS NOT NULL)
     """)
-    for code, kind, brand, value, meta, origin, raw in rows:
+    for code, kind, brand, value, meta, origin, raw, cid in rows:
+        if cid in archived:
+            continue
         rec = series[code]
         key = compact(value).upper()
         if kind == "oe" and len(key) >= 7:

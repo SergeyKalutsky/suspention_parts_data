@@ -49,6 +49,16 @@ def compact(value):
     return "".join(char for char in normalize(value) if char.isalnum())
 
 
+def original_numbers(numbers):
+    """Keep one supplied spelling per key, preferring a formatted version."""
+    result = {}
+    for number in numbers:
+        key = compact(number)
+        if key and (key not in result or (result[key].isalnum() and not number.isalnum())):
+            result[key] = number
+    return result
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
@@ -164,6 +174,14 @@ def import_order(db):
     return supplier_codes
 
 
+def spaced_oe(value):
+    parts = value.split()
+    return (len(parts) > 1 and 7 <= len(compact(value)) <= 14
+            and sum(c.isdigit() for c in value) >= 5
+            and all(re.fullmatch(r"[A-Z0-9-]{1,6}", p) for p in parts)
+            and not all(len(p) >= 6 for p in parts))
+
+
 def oe_values(value):
     for group in re.split(r"[\n,，、;/；]+", tidy(value)):
         group = group.strip()
@@ -173,6 +191,8 @@ def oe_values(value):
         if all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{5,24}", part)
                and any(char.isdigit() for char in part) for part in parts):
             yield from (("oe", part) for part in dict.fromkeys(parts))
+        elif spaced_oe(group):
+            yield "oe", group
         else:
             yield "oe_text", group
 
@@ -340,6 +360,8 @@ def main():
     commands.add_parser("structure", help="Update the catalog tables and import supplier photos")
     commands.add_parser("import-voltage", help="Import the saved Voltage CSV data and photos")
     specialists = commands.add_parser("import-specialists", help="Import saved Arnott and Bilstein articles")
+    commands.add_parser("rematch", help="Index all saved suppliers and update OE matches")
+    commands.add_parser("queues", help="Write all eligible GS OE numbers to supplier queues")
     specialists.add_argument("--dry-run", action="store_true", help="Preview matches without writing")
     evidence = commands.add_parser("import-evidence", help="Import observations from a UTF-8 JSONL file")
     evidence.add_argument("file", type=Path)
@@ -372,13 +394,22 @@ def main():
 
                 import_voltage(db)
             elif args.command == "import-specialists":
-                from specialists import import_specialists
-
-                import_specialists(db, dry_run=args.dry_run)
+                from matching import refresh, saved_captures
+                refresh(db, (r for r in saved_captures() if r[0] in ("Arnott","Bilstein")), dry_run=args.dry_run)
+            elif args.command == "rematch":
+                from matching import refresh, saved_captures
+                refresh(db, saved_captures())
+            elif args.command == "queues":
+                from matching import queues
+                queues(db)
             elif args.command == "import-evidence":
                 import_evidence(db, args.file)
             else:
                 review_claim(db, args)
+            if args.command in {"seed","structure","import-voltage","import-evidence","review"}:
+                from matching import sync
+                with db:
+                    sync(db)
     except (ValueError, OSError, sqlite3.Error, ImportError) as error:
         parser.exit(1, f"{error}\n")
 

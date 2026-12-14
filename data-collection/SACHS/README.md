@@ -2,7 +2,7 @@
 
 The parser follows the FEBI batch workflow with Chrome and the [ZF Aftermarket catalogue](https://aftermarket.zf.com/en/catalog/). It searches the German catalogue market by default. Use `--country` to select another two-letter market code.
 
-The adjacent `oems.txt` is seeded from GS struts without aftermarket references. Use `--oems` to point to a different UTF-8 text file with one OE number per line. Blank lines, comments starting with `#`, and duplicate numbers are skipped.
+The adjacent `oems.txt` is seeded from all eligible GS strut OEs. Use `--oems` to point to a different UTF-8 text file with one OE number per line. Blank lines, comments starting with `#`, and duplicate numbers are skipped.
 
 ```powershell
 python -m pip install -r data-collection/SACHS/requirements.txt

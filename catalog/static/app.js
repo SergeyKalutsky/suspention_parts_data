@@ -1,3 +1,53 @@
+customElements.define("brand-picker", class extends HTMLElement {
+    constructor() {
+        super();
+        this.addEventListener("focusout", event => {
+            if (!this.contains(event.relatedTarget)) this.querySelector(".brand-matches").hidden = true;
+        });
+    }
+
+    connectedCallback() {
+        const input = this.querySelector("input");
+        const menu = this.querySelector(".brand-matches");
+        const brands = JSON.parse(this.dataset.brands);
+        const clean = text => text.trim().replace(/\s+/g, " ").toLowerCase();
+        input.oninput = () => {
+            menu.replaceChildren();
+            menu.hidden = true;
+            const term = clean(input.value);
+            if (!term || input.readOnly) return;
+            const matches = brands.filter(name => clean(name).includes(term))
+                .sort((a, b) => clean(a).indexOf(term) - clean(b).indexOf(term));
+            for (const name of matches.slice(0, 2)) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = name;
+                button.onmousedown = event => event.preventDefault();
+                button.onclick = () => {
+                    input.value = name;
+                    menu.hidden = true;
+                    input.focus();
+                };
+                menu.append(button);
+            }
+            menu.hidden = !matches.length;
+        };
+        this.onkeydown = event => {
+            if (menu.hidden || event.isComposing) return;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                menu.hidden = true;
+                input.focus();
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const items = [input, ...menu.children];
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                items[(items.indexOf(event.target) + step + items.length) % items.length].focus();
+            }
+        };
+    }
+});
+
 document.addEventListener("click", event => {
     const close = event.target.closest("[data-close-editor]");
     if (close) return close.closest("dialog").close();

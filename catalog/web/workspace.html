@@ -47,10 +47,10 @@
 {% if index is not none %}{{ rows[index].application }} {{ rows[index].position }}{% endif %}
 {% for key in ['oe','aftermarket'] %}
 {{ tabs[key] }}
-{% for row in sections[key] if row.claims|rejectattr('status','equalto','rejected')|list %}{{ row.label }} {{ row.value }} ({{ row.claims|map(attribute='status')|unique|join(', ') }})
+{% for row in sections[key] if not row.archived and row.claims|rejectattr('status','equalto','rejected')|list %}{{ row.label }} {{ row.value }} ({{ row.claims|map(attribute='status')|unique|join(', ') }})
 {% endfor %}{% endfor %}</textarea>
   <nav class="tabs" aria-label="Article sections">
-    {% for key,label in tabs.items() %}{{ jump(link(code,key),label ~ '  ' ~ sections[key]|length,'',tab==key) }}{% endfor %}
+    {% for key,label in tabs.items() %}{{ jump(link(code,key),label ~ '  ' ~ (sections[key]|rejectattr('archived')|list|length if key=='aftermarket' else sections[key]|length),'',tab==key) }}{% endfor %}
   </nav>
   {% if product %}
     {% include 'compare.html' %}
@@ -73,13 +73,13 @@
     {% endfor %}
     {% endif %}
     <div class="tools"><input type="search" placeholder="Filter {{ tabs[tab]|lower }}…" aria-label="Filter this tab" @input="filterRows">
-      {% if tab in ['oe','tech','fitment'] %}{{ editor(tab,update_url) }}{% endif %}
+      {% if tab in ['oe','tech','fitment'] %}{{ editor(tab,update_url,brands) }}{% endif %}
       <small x-text="visibleCount">{{ sections[tab]|length }} records</small></div>
     <table><thead><tr>
     {% if tab=='sources' %}<th>Source</th><th>Claim</th><th>Evidence</th>
-    {% elif tab in ['oe','aftermarket'] %}<th>Brand</th><th>Article number</th><th>Status</th><th>Source</th>
+    {% elif tab in ['oe','aftermarket'] %}<th>Brand</th><th>Article number</th>{% if tab=='aftermarket' %}<th>Matching OEs</th>{% endif %}<th>Status</th><th>Source</th>
     {% else %}<th>Field</th><th>Value</th><th>Status</th><th>Source</th>{% endif %}
-    {% if tab=='oe' %}<th class="actions-heading">Actions</th>{% endif %}
+    {% if tab in ['oe','aftermarket'] %}<th class="actions-heading">Actions</th>{% endif %}
     </tr></thead><tbody>
     {% if tab=='sources' %}
       {% for c,e in sections.sources %}
@@ -88,7 +88,7 @@
       {% endfor %}
     {% else %}
       {% for row in sections[tab] %}
-      <tr{% if tab=='oe' %} data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
+      <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
         <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
           {% else %}<strong>{{ row.value }}</strong>{% endif %}
         {% for c in row.claims %}
@@ -106,41 +106,52 @@
           {% for k,v in c.qualifiers.items() if v and not k.startswith('gs_') and not (tab=='aftermarket' and k=='catalogue_article') %}
           <small>{{ k|replace('_',' ') }} · {{ v }}</small>{% endfor %}
         {% endfor %}</td>
-        <td>{% for c in row.claims %}<span class="badge {{ c.status }}">{{ 'Approved' if tab=='oe' and c.status=='confirmed' else {'needs_review':'Pending','candidate':'Reported'}.get(c.status,c.status|capitalize) }}</span>
-          {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}</td>
+        {% if tab=='aftermarket' %}
+        <td class="oe-links">
+          {% for n in row.matching_oes %}<span>{{ n }}</span>{% endfor %}
+          {% if row.former_oes %}<small class="former">Former OEs · {{ row.former_oes|join(', ') }}</small>
+          {% elif not row.matching_oes %}<small>Direct listing · no OE overlap</small>{% endif %}
+        </td>
+        {% endif %}
+        <td>{% if row.archived %}<span class="badge rejected">Archived</span><small>No active OE match</small>
+        {% else %}{% for c in row.claims if not c.archived %}
+          {% if row.claims|length > 1 %}<small>#{{ c.id }}</small>{% endif %}
+          <span class="badge {{ c.status }}">{{ 'Approved' if tab in ['oe','aftermarket'] and c.status=='confirmed' else {'needs_review':'Pending','candidate':'Reported'}.get(c.status,c.status|capitalize) }}</span>
+          {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}{% endif %}</td>
         <td>{% for c in row.claims %}{% for e in c.evidence if e.origin=='Matched aftermarket' %}
           {{ jump(link(code,'aftermarket',e.raw.cross_id),e.raw.article,'reference') }}<small>{{ e.raw.basis }}</small>
         {% endfor %}{% endfor %}<details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
           {% for c in row.claims %}{% for e in c.evidence %}<small>#{{ c.id }} · {{ e.origin }} · {{ e.locator }}</small>
           <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
         </details></td>
-        {% if tab=='oe' %}
-        {% set c = row.claims[0] %}
-        <td>{% if c.kind=='oe' %}
+        {% if tab in ['oe','aftermarket'] %}
+        <td>{% for c in row.claims if c.kind==tab and not c.archived %}
+          {% set target = (row.label ~ ' ' if tab=='aftermarket' else '') ~ c.number %}
+          {% if row.claims|length > 1 %}<small>#{{ c.id }}</small>{% set target = target ~ ' #' ~ c.id %}{% endif %}
           <form class="review" action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
-            <input type="hidden" name="action" value="oe"><input type="hidden" name="claim" value="{{ c.id }}">
+            <input type="hidden" name="action" value="{{ tab }}"><input type="hidden" name="claim" value="{{ c.id }}">
             {% if c.status in ['confirmed','rejected'] %}
-              <button name="status" value="needs_review" title="Reopen" aria-label="Reopen {{ c.number }}">
+              <button name="status" value="needs_review" title="Reopen" aria-label="Reopen {{ target }}">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
               </button>
             {% else %}
               {% for status,label,path in [('confirmed','Approve','M4 12l5 5L20 6'),('rejected','Reject','M6 6l12 12M6 18L18 6')] %}
-              <button type="button" value="{{ status }}" data-review="{{ c.number }}" title="{{ label }}" aria-label="{{ label }} {{ c.number }}">
+              <button type="button" value="{{ status }}" data-review="{{ target }}" title="{{ label }}" aria-label="{{ label }} {{ target }}">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="{{ path }}"/></svg>
               </button>
               {% endfor %}
             {% endif %}
           </form>
-        {% endif %}</td>
+        {% endfor %}</td>
         {% endif %}
       </tr>
       {% endfor %}
     {% endif %}
     </tbody></table>
-    {% if tab=='oe' %}
+    {% if tab in ['oe','aftermarket'] %}
     <dialog class="editor review-dialog" aria-labelledby="review-heading">
       <form method="post" action="{{ update_url }}" hx-post="{{ update_url }}" hx-target="#work">
-        <input type="hidden" name="action" value="oe">
+        <input type="hidden" name="action" value="{{ tab }}">
         <input type="hidden" name="claim"><input type="hidden" name="status">
         <div class="editor-bar"><h2 id="review-heading"></h2>
           <button type="button" data-close-editor aria-label="Close">×</button>

@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import unittest
@@ -73,6 +74,27 @@ class WorkspaceTests(unittest.TestCase):
         return self.client.post("/articles/ASC0002/review", data=data,
                                 headers={"Origin": "http://localhost"})
 
+    def test_shared_oe_brands(self):
+        def options():
+            page = self.client.get("/articles/ASC0001?tab=oe", headers={"HX-Request": "true"})
+            self.assertNotIn(b'list="oe-brands"', page.data)
+            self.assertIn(b'class="brand-matches" hidden', page.data)
+            return json.loads(page.get_data(as_text=True).split("data-brands='")[1].split("'")[0])
+
+        self.assertIn("VAG", options())
+        self.assertIn("TOYOTA", options())
+        for number, name in [("111", " New   Make "), ("222", "new make"), ("333", "toyota"), ("444", "")]:
+            self.assertEqual(self.post(action="save", kind="oe", value=number, label=name).status_code, 303)
+        self.assertEqual(self.post(action="save", kind="oe", value="1,2", label="Invalid").status_code, 400)
+        self.client = create_app(self.path).test_client()
+        brands = options()
+        self.assertEqual([name.lower() for name in brands].count("new make"), 1)
+        self.assertNotIn("Invalid", brands)
+        self.assertNotIn("", brands)
+        with closing(connect(self.path)) as db:
+            rows = db.execute("SELECT brand FROM original_cross_reference ORDER BY number")
+            self.assertEqual([r[0] for r in rows], ["New Make", "New Make", "TOYOTA", ""])
+
     def test_oe_annotations_are_independent_of_review(self):
         number = "4F0616005F"
         with closing(connect(self.path)) as db, db:
@@ -124,12 +146,50 @@ class WorkspaceTests(unittest.TestCase):
             notes = db.execute("SELECT note FROM review WHERE claim_id=? ORDER BY id", (ids[0],))
             self.assertEqual([r[0] for r in notes], ["Неверно <OE>", ""])
 
+    def test_aftermarket_review_notes_and_reopen(self):
+        url = "/articles/ASC0002"
+        def cross_id(code):
+            return self.client.get("/api/articles/" + code).json["aftermarket_cross_references"][0][0]["id"]
+
+        cross = cross_id("ASC0002")
+        page = self.client.get(url).get_data(as_text=True)
+        self.assertIn('data-review="Miessler 123-45"', page)
+        self.assertIn('name="action" value="aftermarket"', page)
+        self.assertIn('name="note"', page)
+        for action, claim, status, note in [
+            ("aftermarket", cross_id("ASC0001"), "confirmed", ""),
+            ("oe", cross, "confirmed", ""),
+            ("aftermarket", cross, "candidate", ""),
+            ("aftermarket", cross, "confirmed", "x" * 4001),
+        ]:
+            self.assertEqual(self.post(action=action, claim=claim, status=status, note=note).status_code, 400)
+
+        def review(status, note=""):
+            response = self.post(action="aftermarket", claim=cross, status=status, note=note)
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.location, url + "?tab=aftermarket")
+            return self.client.get(response.location, headers={"HX-Request": "true"}).get_data(as_text=True)
+
+        rejected = review("rejected", " Wrong <part> ")
+        self.assertIn("Wrong &lt;part&gt;", rejected)
+        self.assertIn('data-status="rejected"', rejected)
+        self.assertIn('aria-label="Reopen Miessler 123-45"', rejected)
+        self.assertEqual(self.post(action="match", claim=cross).status_code, 400)
+        self.assertIn('aria-label="Approve Miessler 123-45"', review("needs_review"))
+        approved = review("confirmed", "Fits")
+        self.assertIn('data-status="confirmed"', approved)
+        self.assertIn("Fits", approved)
+        self.assertEqual(self.client.get("/api/articles/ASC0002").json["original_cross_references"], [])
+        with closing(connect(self.path)) as db:
+            notes = db.execute("SELECT note FROM review WHERE claim_id=? ORDER BY id", (cross,))
+            self.assertEqual([r[0] for r in notes], ["Wrong <part>", "", "Fits"])
+
     def test_scoped_comparison_and_independent_reviews(self):
         with closing(connect(self.path)) as db, db:
             cross = db.execute("SELECT id FROM claim WHERE gs_code='ASC0002'").fetchone()[0]
             from catalog import encode
             db.execute("UPDATE evidence SET raw=? WHERE claim_id=?",
-                       (encode({"oe_numbers":{"AUDI":["100-200", "300-400"],"VAG":["100200"]}}), cross))
+                       (encode({"oe_numbers":{"AUDI":["100200", "100-200", "300-400"],"VAG":["100200"]}}), cross))
             for origin, value, qualifiers in [("YOUKEY", "Factory weight", {}),
                     ("Miessler Automotive catalog", "Product weight", {"catalogue_article":"Miessler 123-45"}),
                     ("Arnott catalog", "Other weight", {"catalogue_article":"Arnott 55"})]:
@@ -140,6 +200,7 @@ class WorkspaceTests(unittest.TestCase):
         with closing(connect(self.path)) as db:
             offers = comparison(article_detail(db, "ASC0002"), cross)["offers"]
         self.assertEqual(len(offers), 2)
+        self.assertEqual([o["number"] for o in offers.values()], ["100-200", "300-400"])
         url = "/api/articles/ASC0002"
         initial = self.client.get(url).json
         self.assertEqual([x["value"] for x in initial["tech_info"]], ["Factory weight"])
@@ -159,6 +220,16 @@ class WorkspaceTests(unittest.TestCase):
         after = self.client.get(url).json["original_cross_references"]
         self.assertEqual([g[0]["status"] for g in after], ["confirmed", "needs_review"])
         self.assertEqual(len(after[0][0]["evidence"]), 1)
+        self.assertNotIn(b'name="oe"', self.client.get(f"/articles/ASC0002?cross={cross}").data)
+        self.assertEqual(self.post(action="oe", claim=oe[1][0]["id"], status="rejected").status_code, 303)
+        page = self.client.get(f"/articles/ASC0002?cross={cross}").get_data(as_text=True)
+        offers_html = page.split('<div class="offers">')[1].split('</form>')[0]
+        self.assertIn('100-200</b>', offers_html)
+        self.assertIn('class="badge confirmed">Approved', offers_html)
+        self.assertIn('300-400</b>', offers_html)
+        self.assertIn('class="badge rejected">Rejected', offers_html)
+        self.assertNotIn('name="oe"', offers_html)
+        self.assertEqual(self.post(action="match", claim=cross, oe=list(offers)[1]).status_code, 400)
 
     def test_manual_edit_history_and_origin(self):
         self.assertEqual(self.client.post("/articles/ASC0002/review").status_code, 403)
@@ -205,3 +276,58 @@ class WorkspaceTests(unittest.TestCase):
         self.client.post(endpoint, headers=headers, data=dict(form, status="pending"))
         self.assertTrue(oe("AVB0001"))
         self.assertFalse(oe("ASC0001"))
+
+    def test_all_oe_matches_archive_and_restore(self):
+        from matching import sync
+        from catalog import encode
+        with closing(connect(self.path)) as db, db:
+            cross = db.execute("SELECT id FROM claim WHERE gs_code='ASC0002'").fetchone()[0]
+            db.execute("UPDATE evidence SET raw=? WHERE claim_id=?",
+                       (encode({"utility_numbers":["1234567", "123-4567", "7654321"]}), cross))
+            ids = [add_claim(db, "ASC0002", "oe", n, source_id=add_source(db, origin, "file"),
+                             locator=n, raw=n) for origin, n in
+                   [("YOUKEY", "1234567"), ("Linyi Tianyi", "7654321")]]
+            add_claim(db, "ASC0001", "oe", "1234567", source_id=add_source(db,"YOUKEY","file"),
+                      locator="other", raw="1234567")
+            self.assertEqual(sum(sync(db).values()), 1)
+            self.assertFalse(sync(db))
+
+        def current():
+            return self.client.get("/api/articles/ASC0002").json["aftermarket_cross_references"][0][0]
+
+        self.assertEqual(current()["matching_oes"], ["123-4567", "7654321"])
+        html = self.client.get(f"/articles/ASC0002?cross={cross}").data
+        self.assertNotIn(b'name="oe"', html)
+        self.assertIn(b'Approve match</button>', html)
+        self.assertIn(b'123-4567', html)
+        self.assertEqual(self.post(action="match", claim=cross).status_code, 303)
+        self.assertEqual(self.post(action="oe", claim=ids[0], status="rejected").status_code, 303)
+        self.assertEqual(current()["matching_oes"], ["7654321"])
+        self.assertFalse(current()["archived"])
+        self.assertEqual(self.post(action="save", kind="oe", old=ids[1], value="9999999").status_code, 303)
+        self.assertTrue(current()["archived"])
+        self.assertEqual(current()["former_oes"], ["123-4567", "7654321"])
+        self.assertIn(b'data-status="archived"',self.client.get("/articles/ASC0002").data)
+        self.assertEqual(self.post(action="aftermarket", claim=cross, status="rejected").status_code, 400)
+        self.assertEqual(self.post(action="match", claim=cross).status_code, 400)
+        self.assertNotIn("ASC0002", [a["code"] for a in self.client.get("/api/articles?q=12345").json["articles"]])
+        self.assertIn("ASC0002", [a["code"] for a in self.client.get("/api/articles?gap=aftermarket").json["articles"]])
+        self.assertEqual(self.post(action="oe", claim=ids[0], status="needs_review").status_code, 303)
+        self.assertEqual(current()["id"], cross)
+        self.assertEqual(current()["status"], "confirmed")
+        self.assertFalse(current()["archived"])
+
+    def test_new_oe_matches_previously_unlinked_captures(self):
+        from matching import initialize, register
+        from catalog import ROOT
+        with closing(connect(self.path)) as db, db:
+            initialize(db)
+            register(db, [("Arnott", ROOT / "article.json", n,
+                           {"article":"P-1234", "description":"Arnott\nCompressor, compressed air system",
+                            "criteria":{}, "oe_numbers":{"AUDI":[n]}})
+                          for n in ("1111111","2222222")])
+        for number in ("1111111","2222222"):
+            self.assertEqual(self.post(action="save", kind="oe", value=number).status_code, 303)
+        groups = self.client.get("/api/articles/ASC0002").json["aftermarket_cross_references"]
+        self.assertEqual([c["matching_oes"] for g in groups for c in g if c["brand"]=="Arnott"],
+                         [["1111111","2222222"]])

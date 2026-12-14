@@ -13,9 +13,11 @@ Press Ctrl+C to stop the server. Use `serve --port 8766` if port 8765 is in use.
 
 ## Compare and review
 
+In the Aftermarket tab, use the check mark or cross to approve or reject an active link with an optional note. Reopen a decision to review it again. Earlier notes stay in the review history. Table decisions leave OE numbers unchanged.
+
 GS technical fields, OE numbers, photos and applications start with the factory order, YOUKEY and Linyi Tianyi. Use Add or Edit in the relevant tab to save a GS value. Edits supersede the displayed observation while preserving original evidence.
 
-Open an aftermarket article number to compare the two parts. Select the OE references to bring across. The match approves the aftermarket link only. Direct supplier OE references start selected. Shared Voltage references and Miessler utility matches require selection. Each new OE needs its own decision in the OE tab. Existing decisions remain intact. Reopen an OE to review it again. The local app records the server account as reviewer.
+Open an aftermarket article number to compare the two parts. Select the OE references to bring across. The match approves the aftermarket link only. Direct supplier OE references start selected. Shared Voltage references require selection. Miessler utility numbers support matching only. The comparison keeps supplier spellings and prefers a formatted version when several spellings share a key. It ignores case and separators when checking for existing GS OEs, including rejected ones, within compatible makes. Each new OE needs its own decision in the OE tab. Existing decisions remain intact. Reopen an OE to review it again. The local app records the server account as reviewer.
 
 ## Compressor assemblies
 
@@ -48,9 +50,17 @@ Use the [FEBI parser](data-collection/FEBI/README.md) to look up OEM numbers fro
 
 Use the [SACHS parser](data-collection/SACHS/README.md) for OEM number lookups in the ZF Aftermarket catalogue.
 
+For a transfer manifest, run `python catalog/import_collection.py MANIFEST.csv CONFLICT_DIRECTORY --gs-code AVB0002 --dry-run` to preview one article. Remove `--dry-run` to save candidates. Miessler imports accept both older individual pages and current per-OE results. Utility numbers support candidate matching only.
+
 ### OEM queues for a collection run
 
-The `oems.txt` files are ready to copy with the parsers. They contain existing eligible OE numbers for GS articles without an aftermarket cross-reference. The queues put one number per GS article ahead of its alternate numbers, preferring confirmed references and references supported by more sources. SACHS covers the strut queue. Bilstein covers struts, air springs, and compressors. Arnott, Miessler, AIC, and FEBI cover all four part types.
+Run `python catalog/catalog.py queues` to rebuild the six `oems.txt` files from all eligible GS OEs, including every alternative on articles that already have crosses. Existing eligible numbers keep their order. SACHS covers struts. Bilstein covers struts, air springs and compressors. Arnott, Miessler, AIC and FEBI cover all four part types.
+
+Run `python catalog/catalog.py rematch` after copying captures to the project. This indexes local supplier records, including unlinked products, and checks all compatible GS articles. The command also uses the existing database evidence and imported Voltage listings. Repeat runs preserve decisions and avoid duplicate links. No supplier website is queried.
+
+The Aftermarket tab shows every matching GS OE. Factory, YOUKEY, Linyi Tianyi and manually entered GS numbers participate immediately. OEs proposed by an aftermarket match enter matching on separate approval. Rejected, replaced and assembly-routed numbers stop supporting the original article. Type, position and make restrictions still apply. Miessler utility numbers and shared Voltage listings can both establish aftermarket matches.
+
+Former numbers appear in red. When the last supporting number goes away, the row becomes archived and drops out of active counts, search and approval. Restoring a supporting number reactivates the same claim with its review history. Direct order-code listings that never had an OE overlap retain their independent source and are labeled separately.
 
 On the collection machine, install Chrome and the Python dependencies, then run the desired collectors from the project directory in PowerShell. Use PowerShell 7 for the AIC JSONL redirection.
 

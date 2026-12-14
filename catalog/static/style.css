@@ -138,7 +138,8 @@ body:has(.htmx-request) .top {box-shadow:inset 0 -3px #74e0cc}
 .match-form {display:block;background:#f2f7f8;padding:12px;margin:12px 0;border:1px solid var(--line);border-radius:8px}
 .match-form h3 {margin-top:0}
 .offers {max-height:210px;overflow:auto;margin:10px 0;background:white}
-.offers label {display:flex;gap:8px;align-items:center;cursor:pointer;font-size:13px;padding:6px;border-bottom:1px solid var(--line)}
+.offers label,.offers > div {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;padding:6px;border-bottom:1px solid var(--line)}
+.offers label:has(input) {cursor:pointer}
 .offers small {margin-left:auto}
 input[type=checkbox] {accent-color:var(--accent)}
 .primary,.primary:hover {background:var(--accent);color:white;border-color:var(--accent);font-weight:600}
@@ -159,11 +160,18 @@ dialog.editor {width:min(94vw,560px);max-height:90dvh;padding:22px;box-shadow:0 
 .editor input,.editor textarea,.editor select {display:block;width:100%;height:auto;font:inherit;font-weight:400;margin:5px 0 14px;padding:8px;border-radius:5px;border:1px solid #c8d4de}
 .editor textarea {resize:vertical}
 .editor input:read-only {background:#eef3f6}
+#brand-help {display:block;margin:-9px 0 12px}
+brand-picker {min-width:0}
+.brand-input {position:relative}
+brand-picker:has(input:read-only) #brand-help {display:none}
+.brand-matches {position:absolute;top:calc(100% + 3px);left:0;right:0;z-index:2;background:white;border:1px solid #c8d4de;border-radius:5px;box-shadow:0 4px 12px #12283b22;overflow:hidden}
+.brand-matches button {display:block;width:100%;text-align:left;border:0;border-radius:0;padding:7px 9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand-matches button:is(:hover,:focus) {background:#e2f5f4;color:#006965}
 @media(max-width:520px){.oe-fields {grid-template-columns:1fr}}
-#oe tr[data-status=confirmed] td {background:#effaf2}
-#oe tr[data-status=rejected] td {background:#fff1f1}
-#oe tr[data-status=confirmed]:hover td {background:#e4f6e9}
-#oe tr[data-status=rejected]:hover td {background:#ffe8e8}
+:is(#oe,#aftermarket) tr[data-status=confirmed] td {background:#effaf2}
+:is(#oe,#aftermarket) tr[data-status=rejected] td {background:#fff1f1}
+:is(#oe,#aftermarket) tr[data-status=confirmed]:hover td {background:#e4f6e9}
+:is(#oe,#aftermarket) tr[data-status=rejected]:hover td {background:#ffe8e8}
 #oe th:first-child {width:16%}
 .actions-heading {width:98px;text-align:right}
 .review {justify-content:flex-end;gap:6px}
@@ -195,3 +203,10 @@ dialog.review-dialog {width:min(94vw,420px)}
 .assembly-form input[name=note] {flex:1;min-width:145px}
 .badge.pending {background:#fff0d7;color:#814800}
 @media(min-width:1001px) and (max-width:1170px){.top {gap:12px}.top .logo {font-size:14px}.top select {max-width:148px}}
+
+#aftermarket table {min-width:750px}
+#aftermarket th:first-child {width:17%}
+#aftermarket th:nth-child(3) {width:27%}
+.oe-links span {display:inline-block;margin:1px 5px 2px 0;font:13px Consolas,monospace}
+#aftermarket tr[data-status=archived] td {background:#fff1f1;color:#922e26}
+#aftermarket tr[data-status=archived] a,.former {color:#a62323}
