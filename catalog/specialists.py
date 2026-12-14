@@ -5,7 +5,7 @@ import mimetypes
 from pathlib import Path
 import re
 
-from catalog import ROOT, add_claim, add_source, compact, encode, normalize, tidy
+from catalog import ROOT, add_claim, add_source, compact, normalize, tidy
 from photos import ALLOWED_IMAGES
 
 
@@ -46,16 +46,24 @@ def compatible_position(source, gs):
 
 
 def existing_references(db):
+    from assemblies import routes
+    assembly_only = {(child, key) for child, key, _ in routes(db)}
     index = defaultdict(lambda: defaultdict(set))
     for row in db.execute(
         """SELECT DISTINCT c.gs_code, x.brand, x.search_key
            FROM claim c JOIN original_cross_reference x ON c.id = x.claim_id
            JOIN evidence e ON c.id = e.claim_id JOIN source s ON s.id = e.source_id
            WHERE c.kind = 'oe' AND s.origin NOT IN (?, ?)
+           AND (s.origin NOT IN ('Matched aftermarket', 'GS edit')
+                OR EXISTS (SELECT 1 FROM catalog_claim v WHERE v.id=c.id AND v.status='confirmed'))
+           AND c.id NOT IN (SELECT json_extract(ed.raw,'$.replaces') FROM evidence ed
+                            JOIN source es ON es.id=ed.source_id WHERE es.origin='GS edit'
+                            AND json_extract(ed.raw,'$.replaces') IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM catalog_claim v WHERE v.id = c.id AND v.status = 'rejected')""",
         ORIGINS,
     ):
-        index[row["search_key"]][row["gs_code"]].add(brand_family(row["brand"]))
+        if (row["gs_code"], row["search_key"]) not in assembly_only:
+            index[row["search_key"]][row["gs_code"]].add(brand_family(row["brand"]))
     return index
 
 
@@ -84,10 +92,15 @@ def matching_articles(article, prefix, position, index, positions):
                         unbranded.add(gs_code)
             for gs_code in branded:
                 matches[gs_code].add((brand, number, "brand and OE number"))
-            if not branded and len(unbranded) == 1:
-                gs_code, = unbranded
-                matches[gs_code].add((brand, number, "unique unbranded OE number"))
+            for gs_code in unbranded:
+                matches[gs_code].add((brand, number, "unbranded OE number"))
     return matches
+
+
+def existing_pairs(db):
+    """A supplier article can be a candidate on more than one GS article."""
+    return {(compact(brand), key, code) for brand, key, code in db.execute(
+        "SELECT label, search_key, gs_code FROM catalog_claim WHERE kind='aftermarket'")}
 
 
 def detail_type(brand, article):
@@ -118,7 +131,8 @@ def photo(db, root, gs_code, source_id, locator, scope, image):
     return True
 
 
-def add_article(db, gs_code, source_id, locator, raw, article, brand, number, product_type, position):
+def add_article(db, gs_code, source_id, locator, raw, article, brand, number, product_type, position,
+                *, image_root=None):
     scope = f"{brand} {number}"
     qualifiers = {"catalogue_article": scope}
     if position:
@@ -142,7 +156,9 @@ def add_article(db, gs_code, source_id, locator, raw, article, brand, number, pr
         add_claim(db, gs_code, "application", value, label=f"{brand} fitment", raw=vehicle,
                   **(common | {"qualifiers": qualifiers | vehicle}))
     image = article.get("images") or article.get("image")
-    return photo(db, SPECIALISTS / brand, gs_code, source_id, locator, f"{scope} cross-reference", image)
+    images = image if isinstance(image, list) else [image]
+    return sum(photo(db, image_root or SPECIALISTS / brand, gs_code, source_id, locator,
+                     f"{scope} cross-reference", item) for item in images)
 
 
 def capture_source(db, brand, path, content):
@@ -170,7 +186,7 @@ def import_specialists(db, *, dry_run=False):
             paths = sorted((SPECIALISTS / brand / folder).glob("*.json"))
             if not paths:
                 raise ValueError(f"No {brand} captures found in {folder}")
-            seen = set()
+            seen = existing_pairs(db)
             photos = 0
             articles = set()
             covered = set()
@@ -192,11 +208,8 @@ def import_specialists(db, *, dry_run=False):
                     matches = matching_articles(article, prefix, position, index, positions)
                     if not matches:
                         continue
-                    # The Arnott description can contain the query that led to the article.
-                    detail = {key: value for key, value in article.items() if key != "description"}
-                    fingerprint = sha256(encode(detail).encode()).hexdigest()
                     for gs_code, matched in sorted(matches.items()):
-                        key = (gs_code, number, fingerprint)
+                        key = (compact(brand), compact(number), gs_code)
                         if key in seen:
                             continue
                         seen.add(key)
@@ -224,6 +237,6 @@ def import_specialists(db, *, dry_run=False):
                                        number, product_type, position):
                             photos += 1
             print(f"{brand}: {len(paths)} capture files, {len(articles)} distinct catalogue articles, "
-                  f"{len(links)} cross-reference pairs across {len(covered)} GS articles, "
+                  f"{len(links)} new cross-reference pairs across {len(covered)} GS articles, "
                   f"{len({number for _, number in links})} catalogue articles linked"
                   + ("" if dry_run else f", {photos} local photo links"))

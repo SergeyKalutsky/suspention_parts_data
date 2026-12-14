@@ -1,20 +1,13 @@
-from contextlib import closing
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
-from urllib.parse import parse_qs, urlsplit
 
-from catalog import ARTICLE_KINDS, CATEGORIES, GS_CODE, compact, connect, normalize
+from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, url_for
+from workflow import comparison, gs_ids, gs_only, match, review_oe, save_field
+import assemblies
 
-
-WEB = Path(__file__).with_name("web")
-STATIC = {
-    "/": ("index.html", "text/html"),
-    "/style.css": ("style.css", "text/css"),
-    "/app.js": ("app.js", "text/javascript"),
-    "/article.js": ("article.js", "text/javascript"),
-}
+from catalog import ARTICLE_KINDS, CATEGORIES, DATABASE, GS_CODE, compact, connect, normalize
 
 
 def cross_groups(records):
@@ -45,17 +38,30 @@ def article_list(db, query):
     gap = query.get("gap", [""])[0]
     articles = {
         row["code"]: dict(row, application="", position="", original_crosses=[],
-                         matches=set(), applications=0, manufacturer_codes=0)
+                         matches=set(), applications=0, manufacturer_codes=0, brands=set(), aftermarket=0)
         for row in db.execute("SELECT * FROM article ORDER BY order_row")
     }
+    independent = {row[0] for row in db.execute("""
+        SELECT DISTINCT c.gs_code FROM claim c JOIN evidence e ON e.claim_id=c.id
+        JOIN source s ON s.id=e.source_id JOIN catalog_claim v ON v.id=c.id
+        WHERE c.kind='aftermarket' AND s.origin <> 'Voltage catalog' AND v.status <> 'rejected'""")}
     compact_term = compact(term)
+    visible = gs_ids(db)
     for row in db.execute("SELECT * FROM catalog_claim WHERE status <> 'rejected' ORDER BY id"):
+        if row["kind"] != "aftermarket" and row["id"] not in visible:
+            continue
+        if row["kind"] == "identifier" and row["label"] not in {"YOUKEY", "Linyi Tianyi"}:
+            continue
         article = articles[row["gs_code"]]
         kind = row["kind"]
         if kind == "application":
             article["applications"] += 1
             if not article["application"] or row["label"] == "Factory application":
                 article["application"] = row["value"]
+        elif kind == "aftermarket":
+            article["aftermarket"] += 1
+            if row["label"]:
+                article["brands"].add(row["label"])
         elif kind == "oe":
             article["original_crosses"].append(dict(row, brand=row["label"], number=row["value"]))
         elif kind == "identifier" and row["label"] in {"YOUKEY", "Linyi Tianyi"}:
@@ -68,6 +74,18 @@ def article_list(db, query):
         ):
             article["matches"].add(row["value"])
 
+    exact_assemblies = set()
+    for pair in assemblies.links(db):
+        if pair["status"] == "rejected":
+            continue
+        for code in (pair["child"], pair["parent"]):
+            articles[code].setdefault("links", []).append(pair["status"])
+        for number in pair["numbers"]:
+            if compact_term == compact(number):
+                exact_assemblies.add(pair["parent"])
+            if compact_term and compact_term in compact(number):
+                articles[pair["child"]]["matches"].add(f'{number} → {pair["parent"]}')
+
     results = []
     for article in articles.values():
         if category and article["code"][:3] != category:
@@ -76,13 +94,26 @@ def article_list(db, query):
             term in normalize(article["category"]) or compact_term and compact_term in compact(article["code"])
         ):
             continue
-        crosses = cross_groups(article.pop("original_crosses"))
+        crosses = [[c] for c in article.pop("original_crosses")]
         article["oe_count"] = len(crosses)
         article["confirmed_oe"] = sum(any(record["status"] == "confirmed" for record in group) for group in crosses)
-        if gap and article.get(gap) != 0:
+        article["brands"] = sorted(article["brands"])
+        article["voltage_only"] = bool(article["aftermarket"] and article["code"] not in independent)
+        if gap == "assembly_pending":
+            if "pending" not in article.get("links", []):
+                continue
+        elif gap == "single_brand":
+            if len(article["brands"]) != 1:
+                continue
+        elif gap == "voltage_only":
+            if not article["voltage_only"]:
+                continue
+        elif gap and article.get(gap) != 0:
             continue
         article["matches"] = sorted(article["matches"])[:4]
         results.append(article)
+    if exact_assemblies:
+        results.sort(key=lambda r: r["code"] not in exact_assemblies)
     return {
         "articles": results,
         "total": len(articles),
@@ -130,57 +161,194 @@ def article_detail(db, gs_code):
     return dict(article, **tables, photos=photos)
 
 
-def serve_catalog(db_path, port):
-    class CatalogHandler(BaseHTTPRequestHandler):
-        def respond(self, status, body, content_type):
-            self.send_response(status)
-            encoding = "" if content_type.startswith("image/") else "; charset=utf-8"
-            self.send_header("Content-Type", content_type + encoding)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy",
-                             "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
-            self.end_headers()
-            self.wfile.write(body)
 
-        def send_json(self, status, payload):
-            self.respond(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+TABS = {
+    "aftermarket": "Aftermarket", "oe": "OE numbers", "tech": "Tech info",
+    "fitment": "Applications", "assemblies": "Assemblies", "photos": "Photos", "sources": "Sources",
+}
+GROUPS = {"ASC": "Compressors", "AVB": "Valve blocks", "SHS": "Struts", "SHA": "Air springs"}
+GAPS = {
+    "assembly_pending": "Assembly review",
+    "aftermarket": "No aftermarket crosses", "voltage_only": "Voltage only",
+    "single_brand": "One aftermarket brand", "oe_count": "No OE candidates",
+    "confirmed_oe": "No confirmed OE", "applications": "No applications",
+    "manufacturer_codes": "No supplier code",
+}
 
-        def do_GET(self):
-            route = urlsplit(self.path)
-            if route.path in STATIC:
-                filename, content_type = STATIC[route.path]
-                self.respond(200, (WEB / filename).read_bytes(), content_type)
-                return
-            article_page = route.path.removeprefix("/articles/")
-            if route.path.startswith("/articles/") and GS_CODE.fullmatch(article_page):
-                self.respond(200, (WEB / "article.html").read_bytes(), "text/html")
-                return
-            photo_id = route.path.removeprefix("/photos/")
-            if route.path.startswith("/photos/") and re.fullmatch(r"[a-f0-9]{64}", photo_id):
-                with closing(connect(db_path, read_only=True)) as db:
-                    photo = db.execute("SELECT content_type, content FROM photo WHERE id = ?", (photo_id,)).fetchone()
-                if photo:
-                    self.respond(200, photo["content"], photo["content_type"])
-                    return
-            gs_code = route.path.removeprefix("/api/articles/")
-            if route.path == "/api/articles":
-                with closing(connect(db_path, read_only=True)) as db:
-                    self.send_json(200, article_list(db, parse_qs(route.query)))
-            elif route.path.startswith("/api/articles/") and GS_CODE.fullmatch(gs_code):
-                with closing(connect(db_path, read_only=True)) as db:
-                    article = article_detail(db, gs_code)
-                if article:
-                    self.send_json(200, article)
-                else:
-                    self.send_json(404, {"error": "Article not found"})
+
+def article_view(article):
+    sources = []
+    tabs = {}
+    for key, name in (("aftermarket", "aftermarket_cross_references"), ("oe", "original_cross_references"),
+                      ("tech", "tech_info"), ("fitment", "applications")):
+        rows = []
+        for entry in article[name]:
+            claims = entry if isinstance(entry, list) else [entry]
+            first = next((c for c in claims if c.get("brand")), claims[0])
+            origins = set()
+            for claim in claims:
+                for evidence in claim["evidence"]:
+                    origins.add(evidence["origin"])
+                    sources.append((claim, evidence))
+            rows.append(dict(label=first.get("brand", first.get("field")),
+                             value=first.get("number", first.get("value")),
+                             claims=claims, origins=sorted(origins)))
+        if key == "aftermarket":
+            rows.sort(key=lambda r: (r["label"].casefold(), r["value"]))
+        if key == "oe":
+            rows.sort(key=lambda r: (r["claims"][0]["status"] == "rejected", -len(r["origins"])))
+        tabs[key] = rows
+    tabs["photos"] = article["photos"]
+    tabs["assemblies"] = article["assemblies"]
+    tabs["sources"] = sources
+    return tabs
+
+
+def create_app(db_path=DATABASE):
+    app = Flask(__name__, template_folder="web")
+    app.config.update(TRUSTED_HOSTS=["127.0.0.1", "localhost"], MAX_CONTENT_LENGTH=262144)
+    db_path = Path(db_path).resolve()
+
+    def db():
+        if "db" not in g:
+            g.db = connect(db_path, read_only=request.method != "POST")
+        return g.db
+
+    @app.teardown_appcontext
+    def close_db(error):
+        if "db" in g:
+            g.db.close()
+
+    @app.after_request
+    def headers(response):
+        if request.endpoint != "static":
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        return response
+
+    @lru_cache(maxsize=12)
+    def listing(version, term, category, gap):
+        return article_list(db(), {"q": [term], "category": [category], "gap": [gap]})
+
+    def results():
+        # Include the write-ahead log when a concurrent importer uses WAL mode.
+        version = []
+        for path in (db_path, Path(str(db_path) + "-wal")):
+            try:
+                stat = path.stat()
+                version.append((stat.st_mtime_ns, stat.st_size))
+            except FileNotFoundError:
+                version.append(None)
+        return listing(tuple(version), *(request.args.get(k, "") for k in ("q", "category", "gap")))
+
+    def detail(code):
+        article = article_detail(db(), code) if GS_CODE.fullmatch(code) else None
+        return article or abort(404)
+
+    @app.get("/api/articles")
+    def api_list():
+        return jsonify(results())
+
+    @app.get("/api/articles/<code>")
+    def api_article(code):
+        return jsonify(gs_only(db(), detail(code)))
+
+    @app.get("/assemblies")
+    def assembly_index():
+        pairs = assemblies.links(db())
+        stats = {s:sum(p["status"] == s for p in pairs) for s in ("pending","confirmed","rejected")}
+        valves = {r[0] for r in db().execute("SELECT code FROM article WHERE code LIKE 'AVB%'")}
+        unmatched = sorted(valves - {p["child"] for p in pairs if p["status"] != "rejected"})
+        return render_template("assemblies.html", pairs=pairs, stats=stats, models=applications(),
+                               unmatched=unmatched)
+
+    def applications():
+        return dict(db().execute("""SELECT gs_code,value FROM catalog_claim WHERE label='Factory application'
+                                    AND status <> 'rejected'"""))
+
+    @app.post("/articles/<code>/review")
+    def update(code):
+        if request.headers.get("Origin") != request.host_url.rstrip("/"):
+            abort(403)
+        action = request.form.get("action")
+        claim_id = request.form.get("claim", type=int)
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            full = detail(code)
+            product = comparison(full, claim_id) if action == "match" else None
+            article = gs_only(conn, full)
+            if action == "assembly":
+                parent, child = request.form.get("parent"), request.form.get("child")
+                if code not in (parent, child):
+                    abort(400)
+                try:
+                    assemblies.review(conn, parent, child, request.form.get("status"),
+                                      request.form.getlist("numbers"), request.form.get("note", "").strip())
+                except ValueError as exc:
+                    abort(400, str(exc))
+                tab = "assemblies"
+            elif action == "match":
+                match(conn, article, product, set(request.form.getlist("oe")))
+                tab = "oe" if request.form.getlist("oe") else "aftermarket"
+            elif action == "oe":
+                review_oe(conn, article, claim_id, request.form.get("status"), request.form.get("note", ""))
+                tab = "oe"
+            elif action == "save":
+                save_field(conn, article, request.form)
+                tab = {"oe": "oe", "technical": "tech", "application": "fitment"}[request.form["kind"]]
             else:
-                self.send_json(404, {"error": "Not found"})
+                abort(400)
+        listing.cache_clear()
+        filters = {k: request.args[k] for k in ("q", "gap", "category") if request.args.get(k)}
+        return redirect(url_for("workspace", code=code, tab=tab, **filters), code=303)
 
-    with ThreadingHTTPServer(("127.0.0.1", port), CatalogHandler) as server:
-        print(f"GS catalog: http://127.0.0.1:{server.server_port}/", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    @app.get("/photos/<photo_id>")
+    def photo(photo_id):
+        if not re.fullmatch("[a-f0-9]{64}", photo_id):
+            abort(404)
+        row = db().execute("SELECT content_type, content FROM photo WHERE id=?", (photo_id,)).fetchone()
+        if not row:
+            abort(404)
+        return Response(row["content"], mimetype=row["content_type"])
+
+    @app.get("/")
+    @app.get("/articles/<code>")
+    def workspace(code=None):
+        data = results()
+        rows = data["articles"]
+        tab = request.args.get("tab", "aftermarket")
+        if tab not in TABS:
+            tab = "aftermarket"
+        codes = [row["code"] for row in rows]
+        if code is None and rows:
+            code = codes[0]
+        full = detail(code) if code else None
+        product = comparison(full, request.args.get("cross", type=int)) if full and "cross" in request.args else None
+        article = gs_only(db(), full) if full else None
+        if article and product:
+            routed = {compact(n) for a in article["assemblies"] if a["child"] == code for n in a["numbers"]}
+            product["offers"] = {k:v for k,v in product["offers"].items() if compact(v["number"]) not in routed}
+        index = codes.index(code) if code in codes else None
+        filters = {k: request.args[k] for k in ("q", "gap", "category") if request.args.get(k)}
+
+        def link(selected, section=tab, cross=None):
+            return url_for("workspace", code=selected, tab=section, cross=cross, **filters)
+
+        partial = request.headers.get("HX-Request") and not request.headers.get("HX-History-Restore-Request")
+        return render_template("workspace.html" if partial else "index.html",
+                               groups=GROUPS, gaps=GAPS, filters=filters, data=data,
+                               article=article, index=index, tab=tab, link=link, tabs=TABS,
+                               models=applications() if tab == "assemblies" else {},
+                               product=product, update_url=url_for("update", code=code, **filters) if code else None,
+                               sections=article_view(article) if article else {})
+
+    return app
+
+
+def serve_catalog(db_path, port):
+    from waitress import serve
+
+    print(f"GS catalog: http://127.0.0.1:{port}/", flush=True)
+    serve(create_app(db_path), host="127.0.0.1", port=port)

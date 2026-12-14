@@ -1,0 +1,163 @@
+{% from 'edit.html' import editor, edit_button %}
+{% set rows = data.articles %}
+{% macro jump(url, label, cls='', current=false) %}
+<a href="{{ url }}" hx-get="{{ url }}" hx-target="#work" hx-push-url="true" class="{{ cls }}" {% if current %}aria-current="page"{% endif %}>{{ label }}</a>
+{% endmacro %}
+<aside id="articles" data-tab="{{ tab }}">
+  <div class="rail-head"><strong>Articles</strong><span>{{ rows|length }} / {{ data.total }}</span></div>
+  <nav id="list" aria-label="Matching articles">
+  {% for item in rows %}
+    {% set target = link(item.code) %}
+    <a href="{{ target }}" hx-get="{{ target }}" hx-target="#work" hx-push-url="true" {% if article.code==item.code %}aria-current="page"{% endif %}>
+      <div class="article-summary">
+        <strong>{{ item.code }}</strong>
+        <small class="count{{ ' empty' if not item.aftermarket and not item.oe_count }}">{{ item.aftermarket }} aftermarket · {{ item.oe_count }} OEM</small>
+      </div>
+      <span>{{ item.application or groups[item.code[:3]] }}</span>
+      <small>{{ item.position or groups[item.code[:3]] }}{% if item.voltage_only %} · Voltage only{% endif %}</small>
+      {% if item.links %}<small class="match">{{ 'Components' if item.code.startswith('ASC') else 'Part of' }} · {{ item.links|length }}{{ ' · review' if 'pending' in item.links }}</small>{% endif %}
+      {% if item.matches %}<small class="match">{{ item.matches|join(' · ') }}</small>{% endif %}
+    </a>
+  {% endfor %}
+  </nav>
+</aside>
+{% if article %}
+{% set code = article.code %}
+<main x-data="articlePanel">
+  <div class="heading">
+    {% if article.photos %}<button class="thumb" @click="openPhoto" data-index="0" aria-label="Enlarge photo" title="{{ article.photos[0].scope }}"><img src="/photos/{{ article.photos[0].photo_id }}" alt=""><small>{{ article.photos[0].origin|replace(' catalog','') }}</small></button>{% endif %}
+    <div class="identity">
+      <small>{{ groups[code[:3]] }} · Order row {{ article.order_row }}</small>
+      <h1>{{ code }}</h1>
+      {% for pair in article.assemblies if pair.status=='confirmed' %}
+      <a class="reference" href="{{ url_for('workspace', code=pair.parent if code==pair.child else pair.child, tab='assemblies') }}">{{ 'Part of ' ~ pair.parent if code==pair.child else 'Contains ' ~ pair.child }}</a>
+      {% endfor %}
+      {% if index is not none %}<strong>{{ rows[index].application }} {{ rows[index].position }}</strong>{% endif %}
+      <div class="ids">{% for c in article.tech_info if c.kind=='identifier' and c.status!='rejected' %}<span>{{ c.field }} <b>{{ c.value }}</b></span>{% endfor %}</div>
+    </div>
+    <div class="controls">
+      <button @click="copySummary" x-text="copyLabel">Copy summary</button>
+      {% if index is not none %}
+      {% if index>0 %}{{ jump(link(rows[index-1].code),'←','prev') }}{% else %}<button disabled>←</button>{% endif %}
+      {% if index+1<rows|length %}{{ jump(link(rows[index+1].code),'→','next') }}{% else %}<button disabled>→</button>{% endif %}
+      {% endif %}
+    </div>
+  </div>
+  <textarea id="summary" hidden>GS {{ code }} · {{ groups[code[:3]] }}
+{% if index is not none %}{{ rows[index].application }} {{ rows[index].position }}{% endif %}
+{% for key in ['oe','aftermarket'] %}
+{{ tabs[key] }}
+{% for row in sections[key] if row.claims|rejectattr('status','equalto','rejected')|list %}{{ row.label }} {{ row.value }} ({{ row.claims|map(attribute='status')|unique|join(', ') }})
+{% endfor %}{% endfor %}</textarea>
+  <nav class="tabs" aria-label="Article sections">
+    {% for key,label in tabs.items() %}{{ jump(link(code,key),label ~ '  ' ~ sections[key]|length,'',tab==key) }}{% endfor %}
+  </nav>
+  {% if product %}
+    {% include 'compare.html' %}
+  {% else %}
+  <section class="pane" id="{{ tab }}">
+  {% if tab=='assemblies' %}
+    {% include 'assembly_detail.html' %}
+  {% elif tab=='photos' %}
+    <div class="gallery">
+    {% for p in article.photos %}
+      <button @click="openPhoto" data-index="{{ loop.index0 }}"><img loading="lazy" src="/photos/{{ p.photo_id }}" alt="{{ p.scope }}">{{ p.scope }}<small>{{ p.origin }}</small></button>
+    {% else %}<p>No photos for this article.</p>{% endfor %}
+    </div>
+  {% else %}
+    {% if tab=='oe' %}
+    {% for pair in article.assemblies if pair.numbers %}
+    <div class="route"><small>Assembly OE</small>{{ pair.numbers|join(', ') }} →
+      <a href="/articles/{{ pair.parent }}?tab=assemblies">{{ pair.parent }}</a> →
+      <a href="/articles/{{ pair.child }}?tab=assemblies">{{ pair.child }}</a></div>
+    {% endfor %}
+    {% endif %}
+    <div class="tools"><input type="search" placeholder="Filter {{ tabs[tab]|lower }}…" aria-label="Filter this tab" @input="filterRows">
+      {% if tab in ['oe','tech','fitment'] %}{{ editor(tab,update_url) }}{% endif %}
+      <small x-text="visibleCount">{{ sections[tab]|length }} records</small></div>
+    <table><thead><tr>
+    {% if tab=='sources' %}<th>Source</th><th>Claim</th><th>Evidence</th>
+    {% elif tab in ['oe','aftermarket'] %}<th>Brand</th><th>Article number</th><th>Status</th><th>Source</th>
+    {% else %}<th>Field</th><th>Value</th><th>Status</th><th>Source</th>{% endif %}
+    {% if tab=='oe' %}<th class="actions-heading">Actions</th>{% endif %}
+    </tr></thead><tbody>
+    {% if tab=='sources' %}
+      {% for c,e in sections.sources %}
+      <tr><td>{{ e.origin }}</td><td>#{{ c.id }} · {{ c.field or c.brand }} {{ c.value or c.number }}</td><td>{{ e.locator }}
+        <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details></td></tr>
+      {% endfor %}
+    {% else %}
+      {% for row in sections[tab] %}
+      <tr{% if tab=='oe' %} data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
+        <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
+          {% else %}<strong>{{ row.value }}</strong>{% endif %}
+        {% for c in row.claims %}
+          {% if c.kind in ['oe','technical','application'] %}
+            {{ edit_button(c,c.kind=='oe' and c.search_key|upper in article.assemblies|map(attribute='numbers')|sum(start=[])) }}
+          {% endif %}
+          {% if c.annotation %}
+            {% set a = c.annotation %}
+            {% if a.oe_designation %}<small>{{ a.oe_designation }}</small>{% endif %}
+            {% if a.scope %}<small>{{ 'Direct' if a.scope=='direct_replacement' else 'Part of' }}</small>{% endif %}
+            {% if a.note %}<small class="oe-note">{{ a.note }}</small>{% endif %}
+          {% endif %}
+          {% if c.kind=='oe_text' %}<small>Unparsed</small>{% endif %}
+          {% if c.relationship not in ['unspecified','as_reported'] %}<small>{{ c.relationship|replace('_',' ') }}</small>{% endif %}
+          {% for k,v in c.qualifiers.items() if v and not k.startswith('gs_') and not (tab=='aftermarket' and k=='catalogue_article') %}
+          <small>{{ k|replace('_',' ') }} · {{ v }}</small>{% endfor %}
+        {% endfor %}</td>
+        <td>{% for c in row.claims %}<span class="badge {{ c.status }}">{{ 'Approved' if tab=='oe' and c.status=='confirmed' else {'needs_review':'Pending','candidate':'Reported'}.get(c.status,c.status|capitalize) }}</span>
+          {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}</td>
+        <td>{% for c in row.claims %}{% for e in c.evidence if e.origin=='Matched aftermarket' %}
+          {{ jump(link(code,'aftermarket',e.raw.cross_id),e.raw.article,'reference') }}<small>{{ e.raw.basis }}</small>
+        {% endfor %}{% endfor %}<details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
+          {% for c in row.claims %}{% for e in c.evidence %}<small>#{{ c.id }} · {{ e.origin }} · {{ e.locator }}</small>
+          <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
+        </details></td>
+        {% if tab=='oe' %}
+        {% set c = row.claims[0] %}
+        <td>{% if c.kind=='oe' %}
+          <form class="review" action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
+            <input type="hidden" name="action" value="oe"><input type="hidden" name="claim" value="{{ c.id }}">
+            {% if c.status in ['confirmed','rejected'] %}
+              <button name="status" value="needs_review" title="Reopen" aria-label="Reopen {{ c.number }}">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
+              </button>
+            {% else %}
+              {% for status,label,path in [('confirmed','Approve','M4 12l5 5L20 6'),('rejected','Reject','M6 6l12 12M6 18L18 6')] %}
+              <button type="button" value="{{ status }}" data-review="{{ c.number }}" title="{{ label }}" aria-label="{{ label }} {{ c.number }}">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="{{ path }}"/></svg>
+              </button>
+              {% endfor %}
+            {% endif %}
+          </form>
+        {% endif %}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    {% endif %}
+    </tbody></table>
+    {% if tab=='oe' %}
+    <dialog class="editor review-dialog" aria-labelledby="review-heading">
+      <form method="post" action="{{ update_url }}" hx-post="{{ update_url }}" hx-target="#work">
+        <input type="hidden" name="action" value="oe">
+        <input type="hidden" name="claim"><input type="hidden" name="status">
+        <div class="editor-bar"><h2 id="review-heading"></h2>
+          <button type="button" data-close-editor aria-label="Close">×</button>
+        </div>
+        <label>Review note (optional)<textarea name="note" rows="3" maxlength="4000" autofocus></textarea></label>
+        <div class="editor-actions"><button type="button" data-close-editor>Cancel</button><button class="primary" type="submit"></button></div>
+      </form>
+    </dialog>
+    {% endif %}
+    <p id="none" {% if sections[tab] %}hidden{% endif %}>No matching records.</p>
+  {% endif %}
+  </section>
+  {% endif %}
+  <dialog x-ref="viewer" @keydown.left="previous" @keydown.right="next">
+    <div class="bar"><button @click="previous">←</button><span x-text="caption"></span><button @click="next">→</button><button @click="closePhoto">Close</button></div>
+    <img x-ref="image" alt="Selected article image">
+  </dialog>
+  <template id="photos-data">{{ (article.photos + (product.photos + product.listing_photos if product else []))|tojson }}</template>
+</main>
+{% else %}<main class="zero"><h2>No matching articles</h2><a href="/">Clear filters</a></main>{% endif %}

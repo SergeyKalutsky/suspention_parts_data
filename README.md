@@ -1,16 +1,31 @@
 # GS suspension parts catalog
 
-The master database is [data/catalog.sqlite3](data/catalog.sqlite3). The browser view runs on this computer and reads directly from SQLite. From the project directory, run:
+The Flask catalogue runs locally through Waitress and saves edits and review decisions in [data/catalog.sqlite3](data/catalog.sqlite3). Install the dependencies once, then start the app from the project directory.
 
 ```powershell
+python -m pip install -r catalog/requirements.txt
 python catalog/catalog.py serve
 ```
 
-Open [the catalog](http://127.0.0.1:8765/). Search by GS code, supplier code, OE or aftermarket number, vehicle, or chassis. Use the category and coverage filters to find articles still missing evidence. Each GS code opens its own page with TechInfo, original cross-references, aftermarket cross-references, and applications. Source numbers jump to the raw evidence on the page. Supplier photos link to their embedded images and show the source workbook and anchor cell. Press Ctrl+C to stop the server. Use `serve --port 8766` if port 8765 is already in use.
+Open [the catalogue](http://127.0.0.1:8765/). Press **/** to search by GS, supplier code, OE or aftermarket number, vehicle or chassis. Use **←** and **→** to move through filtered articles while keeping the selected tab. Expand a source to inspect its evidence. Voltage only means all active aftermarket records come from the Voltage catalogue, which can include several brands. Cross counts include unconfirmed candidates.
+
+Press Ctrl+C to stop the server. Use `serve --port 8766` if port 8765 is in use. HTMX 2.0.8 and Alpine CSP 3.15.8 are served from `catalog/static`. No frontend build is required. Run the web tests with `python -B -m unittest discover -s catalog -p test_web.py`.
+
+## Compare and review
+
+GS technical fields, OE numbers, photos and applications start with the factory order, YOUKEY and Linyi Tianyi. Use Add or Edit in the relevant tab to save a GS value. Edits supersede the displayed observation while preserving original evidence.
+
+Open an aftermarket article number to compare the two parts. Select the OE references to bring across. The match approves the aftermarket link only. Direct supplier OE references start selected. Shared Voltage references and Miessler utility matches require selection. Each new OE needs its own decision in the OE tab. Existing decisions remain intact. Reopen an OE to review it again. The local app records the server account as reviewer.
+
+## Compressor assemblies
+
+Run `python catalog/assemblies.py` after imports to refresh candidate links. The [assemblies view](http://127.0.0.1:8765/assemblies) shows compressor and valve block pairs, decisions and unlinked valve blocks. Candidate evidence includes component listings, shared OE numbers and indirect references from aftermarket articles. Review factory applications and the listed variants before confirming.
+
+On either article's Assemblies tab, select only the shared numbers that identify the complete compressor. Confirming a link shows those references on the parent and routes valve searches through that parent. The source claims remain unchanged. Other numbers retain their prior treatment. Reopening the link restores the original display. Re-running discovery preserves review history.
 
 ## Import source workbooks
 
-The server uses Python's standard library. The workbook importer uses two extra packages:
+The same requirements file includes the workbook importer dependencies.
 
 ```powershell
 python -m pip install -r catalog/requirements.txt
@@ -19,7 +34,7 @@ python catalog/catalog.py seed
 
 The factory order's `Общий` sheet supplies the GS articles. Catalog rows are joined by supplier and exact code after case, width, and whitespace normalization. Imports retain the workbook, sheet, cell and revision hash. Replaying the same files deduplicates evidence. Changed source files append observations, so conflicting revisions remain available for review. Back up the database before importing a new order revision. The rubber-sleeve quotation is registered as a component source and requires an explicit mapping to a GS article before its references can be attached.
 
-The four data tables are `tech_info`, `original_cross_reference`, `aftermarket_cross_reference`, and `application`. Cross-reference brands can be blank. Claim IDs link each row to its evidence and reviews. On an existing catalog, `python catalog/catalog.py structure` upgrades the tables in place and attaches photos from matching .xlsx workbook rows. Pictures that span rows are skipped to avoid attaching a picture to the wrong product. Legacy .xls text is included through the workbook importer. Its embedded images are pending extraction.
+The four data tables are `tech_info`, `original_cross_reference`, `aftermarket_cross_reference`, and `application`. Cross-reference brands can be blank. Claim IDs link each row to its evidence and reviews. On an existing catalog, `python catalog/catalog.py structure` upgrades the tables in place and attaches photos from matching .xlsx workbook rows. Pictures that span rows are skipped to avoid attaching a picture to the wrong product. Legacy .xls text is included through the workbook importer. Run `python catalog/legacy_photos.py` to attach single-cell YOUKEY compressor and air spring photos with matching supplier codes and OE rows.
 
 ## Add evidence from Autopoisk or public sources
 

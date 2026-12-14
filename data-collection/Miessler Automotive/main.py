@@ -143,7 +143,9 @@ def parse_article(html, base_url, expected_number, root):
         else:
             image = {"url": urljoin(base_url, src)}
 
+    linked = soup.find(string=re.compile(r"Show linked vehicles\s*\(\d+\)"))
     return {
+        "linked_vehicle_count": int(re.search(r"\((\d+)\)", linked)[1]) if linked else None,
         "article": number,
         "brand": brand,
         "product_type": product_type,
@@ -161,6 +163,13 @@ def collect_oem(driver, oem, root):
     search_url = f"{CATALOG_URL}?{SEARCH_QUERY}&{query}"
     driver.get(search_url)
     wait = WebDriverWait(driver, 15, ignored_exceptions=(StaleElementReferenceException,))
+    # Expired catalogue links can land on Home without running the requested search.
+    if driver.title.strip() == "Home":
+        field = wait.until(EC.element_to_be_clickable((By.ID, "tp_articlesearch_txt_articleSearch")))
+        field.clear()
+        field.send_keys(oem)
+        driver.find_element(By.ID, "tp_articlesearch_articleSearch_imgBtn").click()
+        search_url = driver.current_url
 
     def search_result(browser):
         links = [
@@ -180,7 +189,11 @@ def collect_oem(driver, oem, root):
         return {"oem": oem, "search_url": search_url, "status": "no_match", "articles": []}
 
     articles = []
-    for href, number in dict.fromkeys(links):
+    seen = set()
+    for href, number in links:
+        key = "".join(number.upper().split())
+        if key in seen:
+            continue
         try:
             url = urlsplit(href or "")
         except ValueError as error:
@@ -191,6 +204,7 @@ def collect_oem(driver, oem, root):
         driver.get(href)
         wait.until(EC.presence_of_element_located(DETAIL_ROWS), f"Missing article table for {number}")
         articles.append(parse_article(driver.page_source, driver.current_url, number, root))
+        seen.add(key)
 
     return {"oem": oem, "search_url": search_url, "articles": articles}
 

@@ -1,0 +1,39 @@
+<div class="tools"><strong>{{ 'Component valve blocks' if code.startswith('ASC') else 'Parent compressors' }}</strong><a class="reference" href="/assemblies">All assemblies →</a></div>
+{% for pair in article.assemblies %}
+<article class="assembly-card" id="{{ pair.parent }}-{{ pair.child }}">
+  <div class="route">
+    {% if pair.numbers %}{{ pair.numbers|join(', ') }} →{% endif %}
+    <a href="/articles/{{ pair.parent }}?tab=assemblies">{{ pair.parent }}</a> →
+    <a href="/articles/{{ pair.child }}?tab=assemblies">{{ pair.child }}</a>
+    <span class="badge {{ pair.status }}">{{ pair.status|capitalize }}</span>
+  </div>
+  {% for id in (pair.parent,pair.child) %}<p><b>{{ id }}</b> · {{ models.get(id,'—') }}</p>{% endfor %}
+  {% for name,variants in pair.parts.items() %}
+    <details open><summary>Voltage · {{ name }} listed as a component</summary>
+      <p>{{ variants|join(' · ') }}</p></details>
+  {% endfor %}
+  {% if pair.pump %}<p>Supplier “Fit pump” · {{ pair.pump|join(', ') }}</p>{% endif %}
+  {% if pair.factory %}<p>Shared factory OE · {{ pair.factory|join(', ') }}</p>{% endif %}
+  {% if pair.aftermarket %}<p>Compressor aftermarket numbers listed on the valve · {{ pair.aftermarket|join(', ') }}</p>{% endif %}
+  {% if pair.indirect %}<details><summary>Indirect matches via aftermarket articles</summary>
+  {% for n,refs in pair.indirect.items() %}<p>{{ n }} · {{ refs|join(', ') }}</p>{% endfor %}</details>{% endif %}
+  {% if pair.reviewer %}<p>{{ pair.reviewer }} · {{ pair.note }}</p>{% endif %}
+  <form method="post" action="{{ update_url }}" class="assembly-form">
+    <input type="hidden" name="action" value="assembly">
+    <input type="hidden" name="parent" value="{{ pair.parent }}">
+    <input type="hidden" name="child" value="{{ pair.child }}">
+    {% if pair.status=='pending' %}
+      {% if pair.shared %}
+      <strong>Which shared OE numbers refer to the assembly?</strong>
+      <small>Checked numbers will be shown on the compressor. The valve will reference them through the compressor. Unchecked numbers stay as they are.</small>
+      <div class="number-options">{% for n in pair.shared %}<label><input type="checkbox" name="numbers" value="{{ n }}"> {{ n }}</label>{% endfor %}</div>
+      {% endif %}
+      <input name="note" aria-label="Review note" placeholder="Review note (optional)" maxlength="500">
+      <button class="primary" name="status" value="confirmed">Confirm component</button>
+      <button name="status" value="rejected">Reject link</button>
+    {% else %}
+      <button name="status" value="pending">Reopen link and restore original OE display</button>
+    {% endif %}
+  </form>
+</article>
+{% else %}<p>No compressor / valve link found for this article.</p>{% endfor %}

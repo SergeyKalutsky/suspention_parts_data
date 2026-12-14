@@ -95,6 +95,7 @@ def add_claim(db, gs_code, kind, value, *, source_id, locator, raw,
            ON CONFLICT DO NOTHING""",
         (claim_id, source_id, locator, encode(raw)),
     )
+    return claim_id
 
 
 @contextmanager
@@ -347,7 +348,7 @@ def main():
     review.add_argument("status", choices=("confirmed", "rejected", "needs_review"))
     review.add_argument("--reviewer", required=True)
     review.add_argument("--note", required=True)
-    serve = commands.add_parser("serve", help="Open the read-only local catalog")
+    serve = commands.add_parser("serve", help="Open the local catalog")
     serve.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     if args.command != "seed" and not args.db.is_file():

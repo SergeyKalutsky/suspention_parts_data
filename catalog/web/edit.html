@@ -1,0 +1,45 @@
+{% macro edit_button(claim, locked) %}
+<button type="button" class="pencil" title="Edit {{ claim.number or claim.field }}" aria-label="Edit {{ claim.number or claim.field }}"
+        data-editor='{{ dict(id=claim.id, label=claim.brand if claim.kind=="oe" else claim.field,
+                            value=claim.number if claim.kind=="oe" else claim.value,
+                            annotation=claim.annotation or {}, locked=locked)|tojson }}'>
+  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+    <path d="M4 16 17 3a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1zM15 5l4 4"/>
+  </svg>
+</button>
+{% endmacro %}
+
+{% macro editor(tab, target) %}
+{% set item={'tech':'field','fitment':'application','oe':'OE number'}[tab] %}
+<button type="button" data-editor="{}">+ Add {{ item }}</button>
+<dialog class="editor" aria-labelledby="editor-heading">
+  <form method="post" action="{{ target }}">
+    <div class="editor-bar">
+      <h2 id="editor-heading"><span data-mode>Add</span> {{ item }}</h2>
+      <button type="button" data-close-editor aria-label="Close">×</button>
+    </div>
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="kind" value="{{ {'tech':'technical','fitment':'application','oe':'oe'}[tab] }}">
+    <input type="hidden" name="old">
+    {% if tab=='oe' %}
+    <div class="oe-fields">
+      <label>OE number<input name="value" required maxlength="100"></label>
+      <label>Brand (optional)<input name="label" maxlength="160"></label>
+      <label>OE designation<input name="oe_designation" maxlength="160" placeholder="e.g. насос"></label>
+      <label>Relationship to OE
+        <select name="scope">
+          <option value="">Select relationship</option>
+          <option value="direct_replacement">Direct</option>
+          <option value="fits_assembly">Part of</option>
+        </select>
+      </label>
+    </div>
+    <label>Note<textarea name="note" rows="3" maxlength="4000"></textarea></label>
+    {% else %}
+    <label>Field<input name="label" required maxlength="160" value="{{ 'Application' if tab=='fitment' else '' }}"></label>
+    <label>Value<textarea name="value" required maxlength="4000" rows="4"></textarea></label>
+    {% endif %}
+    <div class="editor-actions"><button type="button" data-close-editor>Cancel</button><button class="primary">Save</button></div>
+  </form>
+</dialog>
+{% endmacro %}

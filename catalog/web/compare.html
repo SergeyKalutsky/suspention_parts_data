@@ -1,0 +1,58 @@
+{% macro pictures(photos, start, missing) %}
+<div class="compare-photos" role="group" aria-label="Product photos">
+{% if photos|length > 1 %}
+<button type="button" class="photo-arrow" data-step="-1" aria-label="Previous photo">‹</button>
+{% endif %}
+{% for p in photos %}
+<button type="button" class="slide" @click="openPhoto" data-index="{{ start+loop.index0 }}" title="{{ p.scope }}" {% if not loop.first %}hidden{% endif %}>
+<img loading="lazy" src="/photos/{{ p.photo_id }}" alt="{{ p.scope }}"><small>{{ p.origin }}{% if loop.length > 1 %} · {{ loop.index }} / {{ loop.length }}{% endif %}</small></button>
+{% else %}<div class="no-photo">{{ missing }}</div>{% endfor %}
+{% if photos|length > 1 %}
+<button type="button" class="photo-arrow" data-step="1" aria-label="Next photo">›</button>
+{% endif %}
+</div>
+{% endmacro %}
+{% macro facts(items) %}
+<dl>{% for c in items %}<div><dt>{{ c.field }}</dt><dd>{{ c.value }}</dd></div>{% else %}<small>No article-specific data.</small>{% endfor %}</dl>
+{% endmacro %}
+<div class="compare-head">
+  {{ jump(link(code,'aftermarket'),'← All crosses') }} <strong>{{ product.scope }}</strong>
+  {% if product.cross.status=='confirmed' %}<span class="badge confirmed">Matched</span>{% endif %}
+</div>
+<div class="compare">
+  <section>
+    <h2>GS · {{ code }}</h2>
+    {{ pictures(article.photos,0,'No factory photo available') }}
+    <h3>Technical information</h3>{{ facts(article.tech_info) }}
+    <h3>GS OE numbers</h3>
+    {% for row in sections.oe %}<p>{{ row.label }} <b>{{ row.value }}</b> <small>{{ row.claims[0].status|replace('_',' ') }}</small></p>{% else %}<small>No OE numbers.</small>{% endfor %}
+    <h3>Applications</h3>{{ facts(article.applications) }}
+  </section>
+  <section>
+    <h2>{{ product.scope }}</h2>
+    {{ pictures(product.photos,article.photos|length,'No photo for this aftermarket article') }}
+    <form class="match-form" method="post" action="{{ update_url }}">
+      <input type="hidden" name="action" value="match"><input type="hidden" name="claim" value="{{ product.cross.id }}">
+      <h3>OE numbers for review</h3>
+      <small>Selected numbers go to GS for individual approval. Existing decisions are preserved.</small>
+      <div class="offers">
+      {% for token,o in product.offers.items() %}
+        <label><input type="checkbox" name="oe" value="{{ token }}" {{ 'checked' if o.basis=='Article OE' and product.cross.status!='confirmed' }}>
+        <span>{{ o.brands|join(' / ') }} <b>{{ o.number }}</b></span><small>{{ o.basis }}</small></label>
+      {% else %}<p>No OE numbers available.</p>{% endfor %}
+      </div>
+      {% if product.cross.status!='rejected' %}
+      <button class="primary" type="submit">{{ 'Add selected OEs for review' if product.cross.status=='confirmed' else 'Approve match & queue selected OEs' }}</button>
+      {% else %}<p>Rejected cross</p>{% endif %}
+    </form>
+    <h3>Technical information</h3>{{ facts(product.tech) }}
+    <h3>Applications</h3>{{ facts(product.applications) }}
+    {% if product.utilities %}<details><summary>Utility numbers · {{ product.utilities|length }}</summary>
+      <p>These may include aftermarket codes and supplier identifiers.</p>{{ product.utilities|join(' · ') }}</details>{% endif %}
+    {% if product.listing or product.listing_photos %}<details><summary>Shared Voltage listing</summary>
+      <p>These details describe the parent listing. They may cover multiple aftermarket articles.</p>
+      {{ pictures(product.listing_photos,article.photos|length + product.photos|length,'No listing photo') }}
+      {{ facts(product.listing) }}</details>{% endif %}
+    {% for e in product.cross.evidence %}<details><summary>{{ e.origin }} · raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}
+  </section>
+</div>

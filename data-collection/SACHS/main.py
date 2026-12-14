@@ -10,16 +10,21 @@ from urllib.parse import parse_qs, unquote_plus, urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, TimeoutException, WebDriverException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 
 ROOT = Path(__file__).resolve().parent
 SITE = "https://aftermarket.zf.com"
 SEARCH = f"{SITE}/de/catalog/search/"
+HOME = f"{SITE}/de/catalog/"
 HOST = urlsplit(SITE).netloc
+RETRY_DELAYS = (5, 15)
+FAILURE_LIMIT = 5
 PRODUCT_PATH = re.compile(r"/(?:de|en)/catalog/products/([^/]+)/?$")
 PRODUCT_LINK = 'a[href*="/catalog/products/"]'
 NO_RESULTS = re.compile(
@@ -42,6 +47,10 @@ SECTION_LABELS = {
 
 class CatalogueError(Exception):
     pass
+
+
+class AccessDenied(CatalogueError):
+    """The service refused access or requested a pause."""
 
 
 def compact(value):
@@ -210,10 +219,29 @@ class Catalogue:
         self.next_request = 0
 
     def open(self, url):
-        sleep(max(0, self.next_request - monotonic()))
-        self.next_request = monotonic() + 2
-        self.browser.get(url)
-        catalogue_url(SITE, self.browser.current_url)
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            sleep(max(0, self.next_request - monotonic()))
+            self.next_request = monotonic() + 2
+            try:
+                self.browser.get(url)
+            except TimeoutException:
+                if attempt == len(RETRY_DELAYS):
+                    raise
+                reason = "Page load timed out"
+            else:
+                catalogue_url(SITE, self.browser.current_url)
+                status = self.browser.execute_script(
+                    "return performance.getEntriesByType('navigation')[0]?.responseStatus")
+                if status and 200 <= status < 400:
+                    break
+                reason = f"ZF HTTP {status}" if status else "No navigation response status"
+                if status in (401, 403, 429):
+                    raise AccessDenied(f"{reason} for {url}")
+                if status not in (408, 500, 502, 503, 504) or attempt == len(RETRY_DELAYS):
+                    raise CatalogueError(f"{reason} for {url}")
+            delay = RETRY_DELAYS[attempt]
+            print(f"{reason} for {url}. Retrying in {delay}s.", file=sys.stderr, flush=True)
+            sleep(delay)
         for button in self.browser.find_elements(By.CSS_SELECTOR, "#onetrust-reject-all-handler"):
             if button.is_displayed():
                 button.click()
@@ -230,7 +258,7 @@ class Catalogue:
                         links[url] = number
         if links:
             return links
-        for message in self.browser.find_elements(By.CSS_SELECTOR, "main h1, main h2, main p, main [role=status]"):
+        for message in self.browser.find_elements(By.CSS_SELECTOR, "h1, h2, h3, p, main [role=status]"):
             if message.is_displayed() and NO_RESULTS.search(clean(message.text)):
                 return {"empty": None}
         return False
@@ -251,9 +279,43 @@ class Catalogue:
                 return catalogue_url(self.browser.current_url, href)
         return None
 
+    def search_form(self, oem):
+        browser = self.browser
+        if "/catalog/search/" in browser.current_url:
+            browser.back()
+            self.wait.until(lambda b: urlsplit(b.current_url).path == "/de/catalog/")
+        if browser.current_url != HOME + "?country=DE":
+            self.open(HOME)
+            self.wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "input[role=searchbox]")))
+            if "country=DE" not in browser.current_url:
+                change = (By.XPATH, "//button[normalize-space(.)='Land ändern']")
+                button = self.wait.until(EC.element_to_be_clickable(change))
+                for cookie in browser.find_elements(By.XPATH, "//button[normalize-space(.)='Decline all' or normalize-space(.)='Alle ablehnen']"):
+                    if cookie.is_displayed():
+                        cookie.click()
+                        self.wait.until(EC.invisibility_of_element(cookie))
+                        break
+                button.click()
+                selector = (By.CSS_SELECTOR, "input[placeholder*='Land zu suchen']")
+                self.wait.until(EC.visibility_of_element_located(selector)).send_keys("Deutschland")
+                self.wait.until(EC.element_to_be_clickable(
+                    (By.XPATH, "//*[normalize-space(text())='Deutschland']"))).click()
+                self.wait.until(EC.url_contains("country=DE"))
+        field = self.wait.until(EC.element_to_be_clickable(
+            (By.CSS_SELECTOR, "input[role=searchbox][placeholder*='OE-Nummer']")))
+        sleep(max(0, self.next_request - monotonic()))
+        self.next_request = monotonic() + 2
+        field.send_keys(Keys.CONTROL, "a", Keys.NULL, oem, Keys.ENTER)
+        self.wait.until(lambda b: parse_qs(urlsplit(b.current_url).query).get("term") == [oem])
+        url = catalogue_url(SITE, browser.current_url)
+        if parse_qs(urlsplit(url).query).get("country") != ["DE"]:
+            raise CatalogueError("Unexpected ZF search market")
+        return url
+
     def find_articles(self, oem):
         query = urlencode({"country": self.country, "page": 1, "sort": "relevance", "term": oem})
-        search_url = f"{SEARCH}?{query}"
+        form = self.country == "DE" and getattr(self, "use_form", False)
+        search_url = self.search_form(oem) if form else f"{SEARCH}?{query}"
         next_url = search_url
         page = 1
         links = {}
@@ -261,7 +323,8 @@ class Catalogue:
             parameters = parse_qs(urlsplit(next_url).query)
             if parameters.get("term") != [oem]:
                 raise CatalogueError(f"ZF pagination changed the lookup term for {oem}")
-            self.open(next_url)
+            if not form or page != 1:
+                self.open(next_url)
             found = self.wait.until(lambda _: self.result_page(), f"Unrecognized ZF search results for {oem}")
             if "empty" in found:
                 if page != 1:
@@ -318,14 +381,19 @@ class Catalogue:
 
 def main():
     parser = argparse.ArgumentParser(description="Look up SACHS articles for an OEM text list in the ZF catalogue.")
-    parser.add_argument("--oems", type=Path, default=ROOT / "oems.txt")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--oems", type=Path, default=ROOT / "oems.txt")
+    inputs.add_argument("--oem", help="Test a single OE number instead of the input file")
     parser.add_argument("--output", type=Path, default=ROOT / "results")
+    parser.add_argument("--visible", action="store_true", help="Show the Chrome window during collection")
     parser.add_argument("--country", default="DE", help="ZF catalogue market code (default: DE)")
     args = parser.parse_args()
     country = args.country.upper()
     if not re.fullmatch(r"[A-Z]{2}", country):
         parser.error("--country must be a two-letter market code")
-    oems = read_oems(args.oems)
+    if args.oem is not None and not compact(args.oem):
+        parser.error("--oem requires an OE number")
+    oems = {compact(args.oem): args.oem} if args.oem else read_oems(args.oems)
     if not oems:
         parser.error(f"{args.oems} does not contain any OEM numbers")
 
@@ -340,13 +408,16 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
 
     options = Options()
-    options.add_argument("--headless=new")
+    if not args.visible:
+        options.add_argument("--headless=new")
     options.add_argument("--window-size=1440,1000")
     failed = 0
+    consecutive = 0
     cache = {}
     with webdriver.Chrome(options=options) as browser:
         browser.set_page_load_timeout(30)
         catalogue = Catalogue(browser, country)
+        catalogue.use_form = args.visible
         for key, oem, path in pending:
             try:
                 search_url, links = catalogue.find_articles(key)
@@ -363,12 +434,26 @@ def main():
                     status = "matched" if any(article["exact_oe_reference"] for article in articles) else "review"
                 save_result(path, {"oem": oem, "oem_key": key, "country": country,
                                    "search_url": search_url, "status": status, "articles": articles})
+                consecutive = 0
                 print(f"{oem}: {status}, {len(articles)} SACHS article(s).", flush=True)
+            except (InvalidSessionIdException, NoSuchWindowException):
+                print("Chrome session ended. Unfinished lookups remain pending.", file=sys.stderr)
+                return 1
             except (CatalogueError, WebDriverException) as error:
+                if isinstance(error, TimeoutException):
+                    (args.output / "latest-timeout.html").write_text(browser.page_source, encoding="utf-8")
                 failed += 1
+                consecutive += 1
                 reason = error.msg if isinstance(error, WebDriverException) else str(error)
                 detail = (reason or type(error).__name__).strip().partition("\n")[0]
                 print(f"{oem}: pending. {detail}", file=sys.stderr, flush=True)
+                if isinstance(error, AccessDenied):
+                    print("Stopped because ZF denied access or limited requests.", file=sys.stderr)
+                    break
+                if consecutive >= FAILURE_LIMIT:
+                    print(f"Stopped after {consecutive} consecutive failed lookups. "
+                          "Unfinished lookups remain pending.", file=sys.stderr)
+                    break
     return int(bool(failed))
 
 
