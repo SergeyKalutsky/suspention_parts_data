@@ -20,10 +20,13 @@ def available(db):
 def discover(db):
     """Keep number overlaps separate from actual component listings."""
     from matching import archived_ids
+    from specialists import brand_family
     archived = archived_ids(db)
     series = defaultdict(lambda: defaultdict(set))
     parts = defaultdict(lambda: defaultdict(set))
     extra = defaultdict(lambda: defaultdict(set))
+    makes = defaultdict(set)
+    classified_keys = {row["search_key"].upper() for row in classified(db)}
     rows = db.execute("""
         SELECT c.gs_code,c.kind,c.label,c.value,c.qualifiers,s.origin,e.raw,c.id
         FROM catalog_claim c JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id
@@ -38,8 +41,9 @@ def discover(db):
             continue
         rec = series[code]
         key = compact(value).upper()
-        if kind == "oe" and len(key) >= 7:
+        if kind == "oe" and (len(key) >= 7 or key in classified_keys):
             rec["oe"].add(key)
+            makes[code,key].add(brand_family(brand))
             if origin in ("YOUKEY", "Linyi Tianyi", "Factory order"):
                 rec["factory"].add(key)
         if kind in ("oe","oe_text") and "fit pump" in raw.lower():
@@ -62,7 +66,9 @@ def discover(db):
         for child in sorted(c for c in series if c.startswith("AVB")):
             a, b = series[parent], series[child]
             direct = set(parts[parent]) & (b["voltage"] | b["am"])
-            common = a["oe"] & b["oe"]
+            common = {n for n in a["oe"] & b["oe"]
+                      if "" in makes[parent,n] or "" in makes[child,n]
+                      or makes[parent,n] & makes[child,n]}
             via = {}
             for code, other in ((parent, b), (child, a)):
                 for key in (extra[code].keys() & other["oe"]) - common:
@@ -71,20 +77,58 @@ def discover(db):
                 continue
             yield parent, child, {
                 "parts": {k: sorted(parts[parent][k] - {"", "Все комплектующие"}) for k in direct},
-                "shared": sorted(common), "factory": sorted(a["factory"] & b["factory"]),
+                "shared": sorted(common), "factory": sorted(common & a["factory"] & b["factory"]),
                 "pump": sorted(a["oe"] & b["pump"]),
                 "aftermarket": sorted(a["am"] & b["oe"]),
                 "indirect": {k: sorted(v) for k,v in sorted(via.items())},
             }
 
 
-def refresh(db):
+def classified(db, code=None):
+    """Active valve OEs explicitly marked as assembly references, including manual entries."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='oe_annotation'").fetchone():
+        return []
+    return db.execute("""
+        SELECT c.gs_code,c.search_key,c.value,c.label,c.status,c.id
+        FROM oe_annotation a JOIN catalog_claim c ON c.id=a.claim_id
+        WHERE a.scope='fits_assembly' AND c.kind='oe' AND c.gs_code LIKE 'AVB%'
+        AND c.status!='rejected' AND (? IS NULL OR c.gs_code=?)
+        AND c.id NOT IN (SELECT json_extract(e.raw,'$.replaces') FROM evidence e
+            JOIN source s ON s.id=e.source_id WHERE s.origin='GS edit'
+            AND json_extract(e.raw,'$.replaces') IS NOT NULL)
+    """, (code, code)).fetchall()
+
+
+def refresh(db, approved=None):
+    previous = {(p["parent"],p["child"],n) for p in links(db) for n in p["shared"]}
     found = list(discover(db))
     db.execute("UPDATE assembly_pair SET active=0")
     for parent, child, facts in found:
         db.execute("""INSERT INTO assembly_pair(parent,child,facts,active) VALUES (?,?,?,1)
                       ON CONFLICT(parent,child) DO UPDATE SET facts=excluded.facts,active=1""",
                    (parent, child, encode(facts)))
+    # A new shared number can extend an already confirmed pair. Never choose
+    # between competing pumps or silently restore an explicitly unchecked OE.
+    candidates = defaultdict(list)
+    routed = set()
+    for pair in links(db):
+        if pair["status"] != "rejected":
+            for n in pair["shared"]:
+                candidates[pair["child"], n].append(pair)
+        routed.update((pair["child"], n) for n in pair["numbers"])
+    updates = {}
+    for child, key, _, _, status, cid in classified(db):
+        n = key.upper()
+        choices = candidates[child,n]
+        if status != "confirmed" or len(choices) != 1 or (child,n) in routed:
+            continue
+        pair = choices[0]
+        parent = pair["parent"]
+        if pair["status"] != "confirmed" or (cid != approved and (parent,child,n) in previous):
+            continue
+        updates.setdefault((parent,child), set(pair["numbers"])).add(n)
+    for (parent,child), numbers in updates.items():
+        review(db,parent,child,"confirmed",numbers,"Linked assembly OE to the only confirmed compressor")
     return len(found)
 
 
@@ -112,8 +156,11 @@ def review(db, parent, child, status, numbers, note="", reviewer=None):
     if not pair or status not in {"confirmed","rejected","pending"}:
         raise ValueError("Unknown assembly or decision")
     selected = sorted(set(numbers)) if status == "confirmed" else []
-    if not set(selected).issubset(pair["shared"]):
+    if not set(selected).issubset(set(pair["shared"]) | set(pair["numbers"])):
         raise ValueError("Choose only OE numbers reported for both articles")
+    for other in links(db, child):
+        if other["parent"] != parent and set(selected).intersection(other["numbers"]):
+            raise ValueError("Unlink this OE from the other compressor first")
     db.execute("""INSERT INTO assembly_review(parent,child,status,numbers,reviewer,note)
                   VALUES (?,?,?,?,?,?)""", (parent,child,status,encode(selected),reviewer or getuser(),note))
 

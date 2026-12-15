@@ -1,11 +1,14 @@
+from collections import defaultdict
 from contextlib import closing
-from functools import lru_cache
+from ipaddress import ip_address
+from threading import Lock
 import json
 from pathlib import Path
 import re
+import sqlite3
 
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, url_for
-from workflow import comparison, gs_ids, gs_only, match, prepare_offers, review_cross, save_field
+from workflow import comparison, gs_ids, gs_only, match, match_archived, prepare_offers, review_cross, save_field
 import assemblies
 import matching
 import oe_brands
@@ -38,7 +41,7 @@ def cross_groups(records):
 FILTERS = ("q", "category", "gap", "checked")
 
 
-def article_list(db, query):
+def article_list(db, query, *, target=None, previous=None):
     term = normalize(query.get("q", [""])[0])
     category = query.get("category", [""])[0]
     gap = query.get("gap", [""])[0]
@@ -49,19 +52,39 @@ def article_list(db, query):
         row["code"]: dict(row, application="", position="", original_crosses=[],
                          matches=set(), applications=0, manufacturer_codes=0, brands=set(), aftermarket=0)
         for row in db.execute("SELECT * FROM article ORDER BY order_row")
+        if target is None or row["code"] == target
     }
     archived = matching.archived_ids(db)
-    independent = {row[0] for row in db.execute("""
-        SELECT DISTINCT c.gs_code,c.id FROM claim c JOIN evidence e ON e.claim_id=c.id
-        JOIN source s ON s.id=e.source_id JOIN catalog_claim v ON v.id=c.id
-        WHERE c.kind='aftermarket' AND s.origin <> 'Voltage catalog' AND v.status <> 'rejected'""") if row[1] not in archived}
+    aftermarket = dict(db.execute("""
+        SELECT x.claim_id, EXISTS (
+            SELECT 1 FROM evidence e JOIN source s ON s.id=e.source_id
+            WHERE e.claim_id=x.claim_id AND s.origin <> 'Voltage catalog'
+        ) FROM aftermarket_cross_reference x
+        WHERE ? IS NULL OR x.claim_id IN (SELECT id FROM claim WHERE gs_code=?)""", (target, target)))
+    independent = set()
     compact_term = compact(term)
     visible = gs_ids(db)
-    for row in db.execute("SELECT * FROM catalog_claim WHERE status <> 'rejected' ORDER BY id"):
-        if row["id"] in archived:
-            continue
-        if row["kind"] != "aftermarket" and row["id"] not in visible:
-            continue
+    if target:
+        visible.intersection_update(r[0] for r in db.execute("SELECT id FROM claim WHERE gs_code=?", (target,)))
+    # Only articles with a lost match need the full multi-source check.
+    affected = {code for code, cross_id, status in db.execute("""
+        SELECT DISTINCT c.gs_code, json_extract(e.raw,'$.cross_id'),
+            (SELECT status FROM review WHERE claim_id=json_extract(e.raw,'$.cross_id')
+             ORDER BY id DESC LIMIT 1)
+        FROM evidence e JOIN claim c ON c.id=e.claim_id
+        WHERE e.source_id IN (SELECT id FROM source WHERE origin='Matched aftermarket')
+          AND c.kind='oe'
+    """) if code in articles and (status != "confirmed" or cross_id in archived)}
+    for code in affected:
+        removed = []
+        gs_only(db, article_detail(db, code), ids=visible, removed=removed)
+        visible.difference_update(c["id"] for c in removed)
+    # Avoid loading tens of thousands of supplier-only applications and technical fields.
+    visible.update(aftermarket)
+    visible.difference_update(archived)
+    for row in db.execute("""SELECT * FROM catalog_claim
+            WHERE id IN (SELECT value FROM json_each(?)) AND status <> 'rejected' ORDER BY id""",
+            (json.dumps(sorted(visible)),)):
         if row["kind"] == "identifier" and row["label"] not in {"YOUKEY", "Linyi Tianyi"}:
             continue
         article = articles[row["gs_code"]]
@@ -71,6 +94,8 @@ def article_list(db, query):
             if not article["application"] or row["label"] == "Factory application":
                 article["application"] = row["value"]
         elif kind == "aftermarket":
+            if aftermarket[row["id"]]:
+                independent.add(row["gs_code"])
             article["aftermarket"] += 1
             if row["label"]:
                 article["brands"].add(row["label"])
@@ -87,15 +112,23 @@ def article_list(db, query):
             article["matches"].add(row["value"])
 
     exact_assemblies = set()
+    assembly_keys = defaultdict(set)
+    waiting = defaultdict(set)
+    for child, key, *_ in assemblies.classified(db, target):
+        assembly_keys[child].add(key)
+        waiting[child].add(key)
     for pair in assemblies.links(db):
         if pair["status"] == "rejected":
             continue
         for code in (pair["child"], pair["parent"]):
-            articles[code].setdefault("links", []).append(pair["status"])
+            if code in articles:
+                articles[code].setdefault("links", []).append(pair["status"])
         for number in pair["numbers"]:
+            assembly_keys[pair["child"]].add(compact(number))
+            waiting[pair["child"]].discard(compact(number))
             if compact_term == compact(number):
                 exact_assemblies.add(pair["parent"])
-            if compact_term and compact_term in compact(number):
+            if pair["child"] in articles and compact_term and compact_term in compact(number):
                 articles[pair["child"]]["matches"].add(f'{number} → {pair["parent"]}')
 
     results = []
@@ -110,12 +143,17 @@ def article_list(db, query):
             term in normalize(article["category"]) or compact_term and compact_term in compact(article["code"])
         ):
             continue
-        crosses = [[c] for c in article.pop("original_crosses")]
+        keys = assembly_keys[article["code"]]
+        article["assembly_oe_count"] = len(keys)
+        crosses = [[c] for c in article.pop("original_crosses") if c["search_key"] not in keys]
         article["oe_count"] = len(crosses)
         article["confirmed_oe"] = sum(any(record["status"] == "confirmed" for record in group) for group in crosses)
         article["brands"] = sorted(article["brands"])
         article["voltage_only"] = bool(article["aftermarket"] and article["code"] not in independent)
-        if gap == "assembly_pending":
+        if gap == "assembly_waiting":
+            if not waiting[article["code"]]:
+                continue
+        elif gap == "assembly_pending":
             if "pending" not in article.get("links", []):
                 continue
         elif gap == "single_brand":
@@ -128,8 +166,13 @@ def article_list(db, query):
             continue
         article["matches"] = sorted(article["matches"])[:4]
         results.append(article)
+    if target:
+        results.extend(row for row in previous["articles"] if row["code"] != target)
+        results.sort(key=lambda row: row["order_row"])
     if exact_assemblies:
         results.sort(key=lambda r: r["code"] not in exact_assemblies)
+    if target:
+        return dict(previous, articles=results)
     return {
         "articles": results,
         "total": len(articles),
@@ -194,6 +237,7 @@ TABS = {
 }
 GROUPS = {"ASC": "Compressors", "AVB": "Valve blocks", "SHS": "Struts", "SHA": "Air springs"}
 GAPS = {
+    "assembly_waiting": "Unlinked assembly OEs",
     "assembly_pending": "Assembly review",
     "aftermarket": "No aftermarket crosses", "voltage_only": "Voltage only",
     "single_brand": "One aftermarket brand", "oe_count": "No OE candidates",
@@ -237,6 +281,7 @@ def article_view(article):
                 row["claims"].sort(key=lambda c: c["archived"])
                 row["archived"] = all(c["archived"] for c in row["claims"])
                 row["match_sources"] = {n: names for c in row["claims"] for n, names in c["match_sources"].items()}
+                row["via"] = sorted({via for c in row["claims"] for via in c["assembly_matches"].values()})
                 for field in ("matching_oes", "former_oes"):
                     numbers = original_numbers(n for c in row["claims"] for n in c[field])
                     if field == "former_oes":
@@ -247,13 +292,26 @@ def article_view(article):
                 row["status"] = next(iter(statuses)) if len(statuses) == 1 else "mixed"
             rows.sort(key=lambda r: (r["archived"], r["status"] == "rejected", r["label"].casefold(), r["value"]))
         if key == "oe":
+            linked = {compact(n): p["parent"] for p in article["assemblies"]
+                      if p["child"] == article.get("code") for n in p["numbers"]}
+            for row in rows:
+                c = row["claims"][0]
+                row["parent"] = linked.get(c.get("search_key"))
+                if (article.get("code","").startswith("AVB") and not row["parent"]
+                        and c.get("annotation", {}).get("scope") == "fits_assembly"):
+                    row["parents"] = [p for p in article["assemblies"] if p["status"] != "rejected"
+                                      and c["search_key"].upper() in p["shared"]]
             status_order = {"confirmed": 0, "rejected": 2}
             rows.sort(key=lambda r: (
+                not r["parent"],
                 status_order.get(r["claims"][0]["status"], 1),
                 not any(c.get("suppliers") for c in r["claims"] if c["kind"] == "oe"),
                 -aftermarket_count(r["claims"]),
                 -len(r["origins"]),
             ))
+            tabs["assembly_oe"] = [r for r in rows if r["parent"]]
+            tabs["assembly_waiting"] = [r for r in rows if "parents" in r]
+            tabs["direct_oe"] = [r for r in rows if not r["parent"] and "parents" not in r]
         tabs[key] = rows
     tabs["photos"] = article["photos"]
     tabs["assemblies"] = article["assemblies"]
@@ -261,13 +319,28 @@ def article_view(article):
     return tabs
 
 
-def create_app(db_path=DATABASE):
+def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_client=None, edit_network=None):
     app = Flask(__name__, template_folder="web")
     app.add_template_global(aftermarket_count)
     app.add_template_global(ordered_matches)
     app.config.update(TRUSTED_HOSTS=["127.0.0.1", "localhost"], MAX_CONTENT_LENGTH=262144)
+    if share_address:
+        app.config["TRUSTED_HOSTS"] = [str(share_address)]
+        @app.before_request
+        def restrict_shared_access():
+            if edit_network is not None:
+                if not request.remote_addr or ip_address(request.remote_addr) not in edit_network:
+                    abort(403)
+                return
+            if request.remote_addr != str(allow_client) or request.method not in ("GET", "HEAD"):
+                abort(403)
+
+    app.jinja_env.globals["read_only"] = bool(share_address) and edit_network is None
     db_path = Path(db_path).resolve()
     with closing(connect(db_path)) as conn, conn:
+        conn.execute("PRAGMA journal_mode=WAL").fetchone()
+        assemblies.initialize(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS evidence_by_source ON evidence(source_id,claim_id)")
         oe_brands.initialize(conn)
         conn.execute("""CREATE TABLE IF NOT EXISTS checked_article (
             gs_code TEXT PRIMARY KEY REFERENCES article(code) ON DELETE CASCADE
@@ -300,23 +373,41 @@ def create_app(db_path=DATABASE):
             "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         return response
 
-    @lru_cache(maxsize=12)
-    def listing(version, filters):
-        return article_list(db(), {key: [value] for key, value in filters})
+    listings = {}
+    cache_lock = Lock()
 
     def active_filters():
         return {k: request.args[k] for k in FILTERS if request.args.get(k)}
 
-    def results():
+    def version():
+        # Compare data_version only on the same connection, under cache_lock.
+        if observer is not None:
+            return observer.execute("PRAGMA data_version").fetchone()[0]
         # Include the write-ahead log when a concurrent importer uses WAL mode.
-        version = []
+        stamps = []
         for path in (db_path, Path(str(db_path) + "-wal")):
             try:
                 stat = path.stat()
-                version.append((stat.st_mtime_ns, stat.st_size))
+                stamps.append((stat.st_mtime_ns, stat.st_size))
             except FileNotFoundError:
-                version.append(None)
-        return listing(tuple(version), tuple(active_filters().items()))
+                stamps.append(None)
+        return tuple(stamps)
+
+    def results():
+        filters = tuple(active_filters().items())
+        with cache_lock:
+            key = version(), filters
+            previous, target = listings.get(key, (None, None))
+        if previous is not None and not target:
+            return previous
+        data = article_list(db(), {k: [v] for k, v in filters}, target=target, previous=previous)
+        with cache_lock:
+            if version() != key[0]:
+                return data
+            if len(listings) >= 12 and key not in listings:
+                listings.pop(next(iter(listings)))
+            listings[key] = data, None
+        return data
 
     def detail(code):
         article = article_detail(db(), code) if GS_CODE.fullmatch(code) else None
@@ -353,9 +444,14 @@ def create_app(db_path=DATABASE):
         claim_id = request.form.get("claim", type=int)
         with db() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            edited = code
+            with cache_lock:
+                previous, pending = listings.get((version(), tuple(filters.items())), (None, None))
+            before = conn.execute("PRAGMA data_version").fetchone()[0]
             full = detail(code)
             product = comparison(full, claim_id) if action == "match" else None
-            article = gs_only(conn, full)
+            removed = []
+            article = gs_only(conn, full, removed=removed)
             if action in {"notes", "aftermarket_notes"}:
                 notes = request.form.get("notes")
                 if notes is None or len(notes) > 16000:
@@ -407,10 +503,16 @@ def create_app(db_path=DATABASE):
                 except ValueError as exc:
                     abort(400, str(exc))
                 tab = "assemblies"
+            elif action == "match_archived":
+                match_archived(conn, article, claim_id)
+                tab = "aftermarket"
             elif action == "match":
                 prepare_offers(article, product)
-                match(conn, article, product, set(request.form.getlist("oe")))
+                match(conn, article, product, set(request.form.getlist("oe")), removed)
                 tab = "oe" if request.form.getlist("oe") else "aftermarket"
+            elif action == "delete_oe_text":
+                review_cross(conn, article, "oe_text", claim_id, "rejected", "Deleted unparsed OE text")
+                tab = "oe"
             elif action in {"oe", "aftermarket"}:
                 review_cross(conn, article, action, claim_id, request.form.get("status"), request.form.get("note", ""))
                 tab = action
@@ -419,11 +521,33 @@ def create_app(db_path=DATABASE):
                 tab = {"oe": "oe", "technical": "tech", "application": "fitment"}[request.form["kind"]]
             else:
                 abort(400)
-            if action == "assembly":
+            reconcile = (edited.startswith(("AVB","ASC")) and
+                         (action == "oe" or action == "save" and request.form.get("kind") == "oe"
+                          or action == "match" and request.form.getlist("oe")))
+            changed = set()
+            if reconcile:
+                before_routes = assemblies.routes(conn)
+                assemblies.refresh(conn, claim_id if action == "oe" else None)
+                for valve, _, pump in before_routes ^ assemblies.routes(conn):
+                    changed.update((valve,pump))
+            if changed:
+                matching.sync(conn, changed | {code})
+            elif action == "assembly":
                 matching.sync(conn, {parent, child})
-            elif action in {"oe", "match"} or request.form.get("kind") == "oe":
+            elif action == "oe":
+                matching.review_oe(conn, article, claim_id, request.form.get("status"))
+            elif action == "match" or request.form.get("kind") == "oe":
                 matching.sync(conn, {code})
-        listing.cache_clear()
+        # Carry over only the current filter and only for a single-article edit.
+        # If another writer committed in between, let the next GET reload everything.
+        with cache_lock:
+            stamp = version()
+            listings.clear()
+            if (previous is not None and pending in (None, edited) and action != "assembly" and not reconcile
+                    and conn.execute("PRAGMA data_version").fetchone()[0] == before):
+                listings[stamp, tuple(filters.items())] = previous, edited
+        if tab == "oe" and request.args.get("oe_view") in ("assembly_oe", "assembly_waiting"):
+            tab = request.args["oe_view"]
         return redirect(url_for("workspace", code=code, tab=tab, cross=cross, **filters), code=303)
 
     @app.get("/photos/<photo_id>")
@@ -440,7 +564,8 @@ def create_app(db_path=DATABASE):
     def workspace(code=None):
         data = results()
         rows = data["articles"]
-        tab = request.args.get("tab", "aftermarket")
+        requested = request.args.get("tab", "assembly_waiting" if request.args.get("gap") == "assembly_waiting" else "aftermarket")
+        tab = "oe" if requested in ("assembly_oe","assembly_waiting") else requested
         if tab not in TABS:
             tab = "aftermarket"
         codes = [row["code"] for row in rows]
@@ -448,29 +573,38 @@ def create_app(db_path=DATABASE):
             code = codes[0]
         full = detail(code) if code else None
         product = comparison(full, request.args.get("cross", type=int)) if full and "cross" in request.args else None
-        article = gs_only(db(), full) if full else None
+        valve_oe = bool(code and code.startswith("AVB") and tab == "oe" and not product)
+        active_tab = requested if valve_oe else tab
+        article = gs_only(db(), full, show_linked=valve_oe) if full else None
         if article and product:
             prepare_offers(article, product)
         index = codes.index(code) if code in codes else None
         filters = active_filters()
 
-        def link(selected, section=tab, cross=None):
+        def link(selected, section=active_tab, cross=None):
             return url_for("workspace", code=selected, tab=section, cross=cross, **filters)
 
         partial = request.headers.get("HX-Request") and not request.headers.get("HX-History-Restore-Request")
         return render_template("workspace.html" if partial else "index.html",
                                groups=GROUPS, gaps=GAPS, filters=filters, data=data,
                                article=article, index=index, tab=tab, link=link, tabs=TABS,
+                               active_tab=active_tab, valve_oe=valve_oe,
                                models=applications() if tab == "assemblies" else {},
                                brands=oe_brands.choices(db()) if tab == "oe" else [],
-                               product=product, update_url=url_for("update", code=code, **filters) if code else None,
+                               product=product, update_url=url_for("update", code=code,
+                                   oe_view=active_tab if active_tab != tab else None, **filters) if code else None,
                                sections=article_view(article) if article else {})
 
     return app
 
 
-def serve_catalog(db_path, port):
+def serve_catalog(db_path, port, share_address=None, allow_client=None, *, edit_network=None):
     from waitress import serve
 
-    print(f"GS catalog: http://127.0.0.1:{port}/", flush=True)
-    serve(create_app(db_path), host="127.0.0.1", port=port)
+    host = str(share_address or "127.0.0.1")
+    print(f"GS catalog: http://{host}:{port}/", flush=True)
+    # Keep WAL open between requests instead of checkpointing on every disconnect.
+    with closing(sqlite3.connect(db_path, check_same_thread=False)) as observer:
+        app = create_app(db_path, observer=observer, share_address=share_address,
+                         allow_client=allow_client, edit_network=edit_network)
+        serve(app, host=host, port=port)

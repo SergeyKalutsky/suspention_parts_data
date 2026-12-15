@@ -1,16 +1,25 @@
 """Shared suggestions for the OE editor. Keep supplier labels as reported."""
-from catalog import normalize
+from catalog import compact, normalize
+from specialists import brand_family
 
 
 DEFAULTS = (
     "ACURA", "ALFA ROMEO", "ASTON MARTIN", "AUDI", "BENTLEY", "BMW", "BUICK", "BYD",
     "CADILLAC", "CHEVROLET", "CHRYSLER", "CITROEN", "DACIA", "DODGE", "FIAT", "FORD",
-    "GEELY", "GENESIS", "GM", "GMC", "HONDA", "HYUNDAI", "INFINITI", "ISUZU", "IVECO",
+    "GEELY", "GENESIS", "GM", "GMC", "HONDA", "HYUNDAI", "HYUNDAI/KIA", "INFINITI", "ISUZU", "IVECO",
     "JAGUAR", "JEEP", "KIA", "LAND ROVER", "LEXUS", "LINCOLN", "MASERATI", "MAZDA",
     "MERCEDES BENZ", "MINI", "MITSUBISHI", "NISSAN", "OPEL", "PEUGEOT", "PORSCHE",
     "RAM", "RENAULT", "ROLLS-ROYCE", "SEAT", "SKODA", "SUBARU", "SUZUKI", "TESLA",
     "TOYOTA", "VAG", "VOLKSWAGEN", "VOLVO", "ZEEKR",
 )
+
+
+FAMILY_LABELS = {compact(name): name for name in DEFAULTS}
+
+
+def review_brand(name):
+    """Use the catalogue family for GS proposals, retaining unknown makes."""
+    return FAMILY_LABELS.get(brand_family(name), " ".join(name.upper().split()))
 
 
 def register(db, name):

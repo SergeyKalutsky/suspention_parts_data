@@ -3,9 +3,11 @@
   {% if names %}<span class="factory-badge" title="{{ names|join(', ') }}"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 14V2h3v6l5-3v3l6-3v9H1Zm3-3v1h1v-1Zm4 0v1h1v-1Zm4 0v1h1v-1Z" fill-rule="evenodd"/></svg>Factory</span>{% endif %}
 {% endmacro %}
 {% macro aftermarket_notes(c, label) %}
+  {% if not read_only %}
   <button type="button" class="notes-preview" data-open-notes data-claim="{{ c.id }}"
           data-label="{{ label }}" data-notes="{{ c.notes }}" aria-haspopup="dialog"
           aria-label="Notes for {{ label }}">{{ 'Edit notes' if c.notes else '+ Add notes' }}</button>
+  {% endif %}
   {% if c.notes %}<small class="oe-note">{{ c.notes }}</small>{% endif %}
 {% endmacro %}
 {% macro cross_sources(claims) %}
@@ -34,18 +36,31 @@
   {% endif %}
 {% endmacro %}
 {% set rows = data.articles %}
+{% macro match_archived(c) %}
+  {% if not read_only and c.archived and c.status != 'rejected' %}
+    <form action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
+      <input type="hidden" name="action" value="match_archived">
+      <input type="hidden" name="claim" value="{{ c.id }}">
+      <button type="submit" title="Approve {{ c.brand }} {{ c.number }} without restoring former OEs">Match anyway</button>
+    </form>
+  {% endif %}
+{% endmacro %}
 {% macro jump(url, label, cls='', current=false) %}
 <a href="{{ url }}" hx-get="{{ url }}" hx-target="#work" hx-push-url="true" class="{{ cls }}" {% if current %}aria-current="page"{% endif %}>{{ label }}</a>
 {% endmacro %}
-<aside id="articles" data-tab="{{ tab }}">
-  <div class="rail-head"><strong>Articles</strong><span>{{ rows|length }} / {{ data.total }}</span></div>
+<aside id="articles" data-tab="{{ active_tab }}">
+  <div class="rail-head">
+    <strong>Articles</strong>
+    <span>{{ rows|length }} / {{ data.total }} · {{ rows|selectattr('checked')|list|length }} checked</span>
+    <label class="unchecked-only"><input type="checkbox" id="unchecked-only"{% if filters.checked=='0' %} checked{% endif %}> Unchecked only</label>
+  </div>
   <nav id="list" aria-label="Matching articles">
   {% for item in rows %}
     {% set target = link(item.code) %}
     <a href="{{ target }}" hx-get="{{ target }}" hx-target="#work" hx-push-url="true" {% if article.code==item.code %}aria-current="page"{% endif %}>
       <div class="article-summary">
         <strong>{{ item.code }}{% if item.checked %} <b class="checked-mark" title="Checked" aria-label="Checked">✓</b>{% endif %}</strong>
-        <small class="count{{ ' empty' if not item.aftermarket and not item.oe_count }}">{{ item.aftermarket }} aftermarket · {{ item.oe_count }} OEM</small>
+        <small class="count{{ ' empty' if not item.aftermarket and not item.oe_count and not item.assembly_oe_count }}">{{ item.aftermarket }} aftermarket · {{ item.oe_count }} OEM{% if item.assembly_oe_count %} · {{ item.assembly_oe_count }} assembly{% endif %}</small>
       </div>
       <span>{{ item.application or groups[item.code[:3]] }}</span>
       <small>{{ item.position or groups[item.code[:3]] }}{% if item.voltage_only %} · Voltage only{% endif %}{% if item.has_notes %} · <b class="match">Notes</b>{% endif %}</small>
@@ -62,11 +77,15 @@
     {% if article.photos %}<button class="thumb" @click="openPhoto" data-index="0" aria-label="Enlarge photo" title="{{ article.photos[0].scope }}"><img src="/photos/{{ article.photos[0].photo_id }}" alt=""><small>{{ article.photos[0].origin|replace(' catalog','') }}</small></button>{% endif %}
     <div class="identity">
       <small>{{ groups[code[:3]] }} · Order row {{ article.order_row }}</small>
+      {% if read_only %}
+      <h1>{{ code }} <span class="badge">Read only</span></h1>
+      {% if article.notes %}<small class="oe-note">{{ article.notes }}</small>{% endif %}
+      {% else %}
       <form class="article-check" action="{{ update_url }}" method="post" hx-post="{{ update_url }}"
             hx-target="#work" hx-replace-url="true" hx-disabled-elt="find button">
         <h1>{{ code }}</h1>
         <input type="hidden" name="action" value="check">
-        <input type="hidden" name="tab" value="{{ tab }}">
+        <input type="hidden" name="tab" value="{{ active_tab }}">
         {% if product %}<input type="hidden" name="cross" value="{{ request.args.get('cross') }}">{% endif %}
         <button type="submit" name="checked" value="{{ 0 if article.checked else 1 }}"
                 role="checkbox" aria-checked="{{ article.checked|lower }}">Checked</button>
@@ -74,6 +93,7 @@
       <button type="button" class="notes-preview" data-open-notes data-label="Article notes · {{ code }}" aria-haspopup="dialog">
         {% if article.notes %}<b>Notes</b> · {{ article.notes|truncate(120) }}{% else %}+ Add notes{% endif %}
       </button>
+      {% endif %}
       {% for pair in article.assemblies if pair.status=='confirmed' %}
       <a class="reference" href="{{ url_for('workspace', code=pair.parent if code==pair.child else pair.child, tab='assemblies') }}">{{ 'Part of ' ~ pair.parent if code==pair.child else 'Contains ' ~ pair.child }}</a>
       {% endfor %}
@@ -92,7 +112,7 @@
     <form action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
       <input type="hidden" name="action" value="notes">
       <input type="hidden" name="claim" value="">
-      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="tab" value="{{ active_tab }}">
       {% if product %}<input type="hidden" name="cross" value="{{ request.args.get('cross') }}">{% endif %}
       <div class="editor-bar"><h2 id="notes-title">Article notes · {{ code }}</h2>
         <button type="button" data-close-editor aria-label="Close">×</button>
@@ -107,12 +127,21 @@
   </dialog>
   <textarea id="summary" hidden>GS {{ code }} · {{ groups[code[:3]] }}
 {% if index is not none %}{{ rows[index].application }} {{ rows[index].position }}{% endif %}
+{% for pair in article.assemblies if pair.child==code and pair.numbers %}
+Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
+{% endfor %}
 {% for key in ['oe','aftermarket'] %}
 {{ tabs[key] }}
-{% for row in sections[key] if not row.archived and row.claims|rejectattr('status','equalto','rejected')|list %}{{ row.label }} {{ row.value }} ({{ row.claims|map(attribute='status')|unique|join(', ') }})
+{% for row in sections[key] if not row.archived and not row.parent and row.claims|rejectattr('status','equalto','rejected')|list %}{{ row.label }} {{ row.value }} ({{ row.claims|map(attribute='status')|unique|join(', ') }}{% if row.parents is defined %} · unlinked assembly OE{% endif %})
 {% endfor %}{% endfor %}</textarea>
   <nav class="tabs" aria-label="Article sections">
-    {% for key,label in tabs.items() %}{{ jump(link(code,key),label ~ '  ' ~ (sections[key]|rejectattr('archived')|list|length if key=='aftermarket' else sections[key]|length),'',tab==key) }}{% endfor %}
+    {% for key,label in tabs.items() %}
+      {% set count = sections[key]|rejectattr('archived')|list|length %}
+      {% if key=='oe' and code.startswith('AVB') and not valve_oe %}
+        {% set count = count + article.assemblies|map(attribute='numbers')|sum(start=[])|length %}
+      {% endif %}
+      {{ jump(link(code,key),label ~ '  ' ~ count,'',tab==key) }}
+    {% endfor %}
   </nav>
   {% if product %}
     {% include 'compare.html' %}
@@ -127,21 +156,26 @@
     {% else %}<p>No photos for this article.</p>{% endfor %}
     </div>
   {% else %}
+    {% set records = sections['direct_oe' if active_tab=='oe' else active_tab] if valve_oe else sections[tab] %}
     {% if tab=='oe' %}
+    {% if code.startswith('AVB') %}
+    {% include 'assembly_oes.html' %}
+    {% else %}
     {% for pair in article.assemblies if pair.numbers %}
     <div class="route"><small>Assembly OE</small>{{ pair.numbers|join(', ') }} →
       <a href="/articles/{{ pair.parent }}?tab=assemblies">{{ pair.parent }}</a> →
       <a href="/articles/{{ pair.child }}?tab=assemblies">{{ pair.child }}</a></div>
     {% endfor %}
     {% endif %}
+    {% endif %}
     <div class="tools"><input type="search" placeholder="Filter {{ tabs[tab]|lower }}…" aria-label="Filter this tab" @input="filterRows">
-      {% if tab in ['oe','tech','fitment'] %}{{ editor(tab,update_url,brands) }}{% endif %}
-      <small x-text="visibleCount">{{ sections[tab]|length }} records</small></div>
-    <table><thead><tr>
+      {% if not read_only and tab in ['oe','tech','fitment'] and active_tab!='assembly_oe' %}{{ editor(tab,update_url,brands,active_tab=='assembly_waiting') }}{% endif %}
+      <small x-text="visibleCount">{{ records|length }} records</small></div>
+    <table{% if tab=='oe' and code.startswith('AVB') %} class="valve-oes"{% endif %}><thead><tr>
     {% if tab=='sources' %}<th>Source</th><th>Claim</th><th>Evidence</th>
     {% elif tab in ['oe','aftermarket'] %}<th>Brand</th><th>Article number</th>{% if tab=='aftermarket' %}<th>Matching OEs</th>{% endif %}<th>Status</th><th>Source</th>
     {% else %}<th>Field</th><th>Value</th><th>Status</th><th>Source</th>{% endif %}
-    {% if tab in ['oe','aftermarket'] %}<th class="actions-heading">Actions</th>{% endif %}
+    {% if not read_only and tab in ['oe','aftermarket'] %}<th class="actions-heading">Actions</th>{% endif %}
     </tr></thead><tbody>
     {% if tab=='sources' %}
       {% for c,e in sections.sources %}
@@ -150,20 +184,20 @@
         <details><summary>Raw evidence</summary><span>{{ e.location }}</span><pre>{{ e.raw|tojson(indent=2) }}</pre></details></td></tr>
       {% endfor %}
     {% else %}
-      {% for row in sections[tab] %}
-      <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
+      {% for row in records %}
+      <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} id="oe-{{ row.claims[0].id }}" data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
         <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
             {{ aftermarket_notes(row.claims[0], row.label ~ ' ' ~ row.value) }}
           {% else %}<strong>{{ row.value }}</strong>{% endif %}
         {% for c in row.claims %}
           {% if c.kind=='oe' %}{{ factory_badge(c.suppliers) }}{% endif %}
-          {% if c.kind in ['oe','technical','application'] %}
+          {% if not read_only and c.kind in ['oe','technical','application'] and not row.parent %}
             {{ edit_button(c,c.kind=='oe' and c.search_key|upper in article.assemblies|map(attribute='numbers')|sum(start=[])) }}
           {% endif %}
           {% if c.annotation %}
             {% set a = c.annotation %}
             {% if a.oe_designation %}<small>{{ a.oe_designation }}</small>{% endif %}
-            {% if a.scope %}<small>{{ 'Direct' if a.scope=='direct_replacement' else 'Part of' }}</small>{% endif %}
+            {% if a.scope %}<small>{{ 'Direct' if a.scope=='direct_replacement' else ('Assembly OE' if code.startswith('AVB') else 'Part of') }}</small>{% endif %}
             {% if a.note %}<small class="oe-note">{{ a.note }}</small>{% endif %}
           {% endif %}
           {% if c.kind=='oe_text' %}<small>Unparsed</small>{% endif %}
@@ -173,15 +207,25 @@
         {% endfor %}</td>
         {% if tab=='aftermarket' %}
         <td class="oe-links">
+          {% for via in row.via %}<small class="via-assembly">{{ via }}</small>{% endfor %}
           {% for n, confirmed in ordered_matches(row.matching_oes, sections.confirmed_oes) %}<span{% if confirmed %} class="confirmed-oe"{% endif %} title="{% if confirmed %}Confirmed · {% endif %}OE reported by {{ row.match_sources[n]|join(', ') }}">{{ n }}</span>{% endfor %}
           {% if row.former_oes %}<small class="former">Former OEs · {{ row.former_oes|join(', ') }}</small>
           {% elif not row.matching_oes and not row.archived %}<small>Direct listing · no OE overlap</small>{% endif %}
         </td>
         {% endif %}
-        <td>{% if row.archived %}<span class="badge rejected">Archived</span><small>No active OE match</small>
+        <td>{% if row.parent %}
+          <span class="badge confirmed">Linked</span>
+          <small>{{ jump(link(row.parent,'oe'),row.parent,'reference') }}</small>
+        {% elif row.archived %}<span class="badge rejected">Archived</span><small>No active OE match</small>
         {% else %}{% for c in row.claims if not c.archived %}
           {% if row.claims|length > 1 %}<small>#{{ c.id }}</small>{% endif %}
           <span class="badge {{ c.status }}">{{ 'Approved' if tab in ['oe','aftermarket'] and c.status=='confirmed' else {'needs_review':'Pending','candidate':'Reported'}.get(c.status,c.status|capitalize) }}</span>
+          {% if row.parents is defined and c.status!='rejected' %}
+            {% for pair in row.parents %}
+              <small><a href="{{ link(code,'assemblies') }}#{{ pair.parent }}-{{ code }}">Review {{ pair.parent }} →</a></small>
+            {% else %}<small>Unlinked</small>{% endfor %}
+          {% endif %}
+          {% if c.missing_source %}<span class="badge needs_review" title="The last supporting aftermarket link was removed. Review this approved OE.">⚠ No active source</span>{% endif %}
           {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}{% endif %}</td>
         <td>{% for c in row.claims %}
           {% if c.suppliers %}<strong>{{ c.suppliers|join(', ') }}</strong>{% endif %}
@@ -192,8 +236,21 @@
           <details><summary>Raw evidence</summary><span>{{ e.location }}</span><pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
         </details>
         {% endcall %}</td>
-        {% if tab in ['oe','aftermarket'] %}
-        <td>{% for c in row.claims if c.kind==tab and not c.archived %}
+        {% if not read_only and tab in ['oe','aftermarket'] %}
+        <td>
+        {% for c in row.claims if c.kind=='oe_text' %}
+          <form class="review" action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work"
+                hx-confirm="Delete “{{ c.number }}” from {{ code }}’s OE list? The supplier evidence will be kept.">
+            <input type="hidden" name="action" value="delete_oe_text">
+            <input type="hidden" name="claim" value="{{ c.id }}">
+            <button type="submit" class="delete-text" aria-label="Delete unparsed OE text {{ c.number }}">Delete</button>
+          </form>
+        {% endfor %}
+        {% for c in row.claims if c.archived %}{{ match_archived(c) }}{% endfor %}
+        {% if row.parent %}
+          <a class="reference" href="{{ link(code,'assemblies') }}#{{ row.parent }}-{{ code }}">Manage link →</a>
+        {% endif %}
+        {% for c in row.claims if c.kind==tab and not c.archived and not row.parent %}
           {% set target = (row.label ~ ' ' if tab=='aftermarket' else '') ~ c.number %}
           {% if row.claims|length > 1 %}<small>#{{ c.id }}</small>{% set target = target ~ ' #' ~ c.id %}{% endif %}
           <form class="review" action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
@@ -203,7 +260,12 @@
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
               </button>
             {% else %}
-              <button type="submit" name="status" value="confirmed" title="Approve" aria-label="Approve {{ target }}">
+              {% if active_tab=='oe' and code.startswith('AVB') %}
+              <button type="submit" name="status" value="assembly" title="Classify {{ target }} as an assembly OE">Assembly</button>
+              {% elif active_tab=='assembly_waiting' %}
+              <button type="submit" name="status" value="confirmed" title="Approve {{ target }} as a direct OE">Direct</button>
+              {% endif %}
+              <button type="submit" name="status" value="{{ 'assembly' if active_tab=='assembly_waiting' else 'confirmed' }}" title="{{ 'Approve as assembly OE' if active_tab=='assembly_waiting' else 'Approve as direct OE' if valve_oe else 'Approve' }}" aria-label="Approve {{ target }}">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
               </button>
               <button type="button" value="rejected" data-review="{{ target }}" title="Reject" aria-label="Reject {{ target }}">
@@ -217,7 +279,7 @@
       {% endfor %}
     {% endif %}
     </tbody></table>
-    <p id="none" {% if sections[tab] %}hidden{% endif %}>No matching records.</p>
+    <p id="none" {% if records %}hidden{% endif %}>No matching records.</p>
   {% endif %}
   </section>
   {% endif %}

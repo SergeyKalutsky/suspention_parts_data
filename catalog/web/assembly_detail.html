@@ -18,22 +18,26 @@
   {% if pair.indirect %}<details><summary>Indirect matches via aftermarket articles</summary>
   {% for n,refs in pair.indirect.items() %}<p>{{ n }} · {{ refs|join(', ') }}</p>{% endfor %}</details>{% endif %}
   {% if pair.reviewer %}<p>{{ pair.reviewer }} · {{ pair.note }}</p>{% endif %}
+  {% if not read_only %}
   <form method="post" action="{{ update_url }}" class="assembly-form">
     <input type="hidden" name="action" value="assembly">
     <input type="hidden" name="parent" value="{{ pair.parent }}">
     <input type="hidden" name="child" value="{{ pair.child }}">
-    {% if pair.status=='pending' %}
-      {% if pair.shared %}
+    {% if pair.status!='rejected' %}
+      {% if pair.shared or pair.numbers %}
       <strong>Which shared OE numbers refer to the assembly?</strong>
-      <small>Checked numbers will be shown on the compressor. The valve will reference them through the compressor. Unchecked numbers stay as they are.</small>
-      <div class="number-options">{% for n in pair.shared %}<label><input type="checkbox" name="numbers" value="{{ n }}"> {{ n }}</label>{% endfor %}</div>
+      <small>Checked numbers appear on the compressor and support valve matches through it. Uncheck a linked number to return it to the valve.</small>
+      <div class="number-options">{% for n in (pair.shared + pair.numbers)|unique %}<label><input type="checkbox" name="numbers" value="{{ n }}"{% if n in pair.numbers %} checked{% endif %}> {{ n }}</label>{% endfor %}</div>
       {% endif %}
       <input name="note" aria-label="Review note" placeholder="Review note (optional)" maxlength="500">
-      <button class="primary" name="status" value="confirmed">Confirm component</button>
+      <button class="primary" name="status" value="confirmed">{{ 'Update assembly OEs' if pair.status=='confirmed' else 'Confirm component' }}</button>
+    {% endif %}
+    {% if pair.status=='pending' %}
       <button name="status" value="rejected">Reject link</button>
     {% else %}
       <button name="status" value="pending">Reopen link and restore original OE display</button>
     {% endif %}
   </form>
+  {% endif %}
 </article>
 {% else %}<p>No compressor / valve link found for this article.</p>{% endfor %}

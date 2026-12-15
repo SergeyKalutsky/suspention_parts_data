@@ -9,7 +9,7 @@
 </button>
 {% endmacro %}
 
-{% macro editor(tab, target, brands) %}
+{% macro editor(tab, target, brands, assembly=false) %}
 {% set item={'tech':'field','fitment':'application','oe':'OE number'}[tab] %}
 <button type="button" data-editor="{}">+ Add {{ item }}</button>
 <dialog class="editor" aria-labelledby="editor-heading">
@@ -38,7 +38,7 @@
         <select name="scope">
           <option value="">Select relationship</option>
           <option value="direct_replacement">Direct</option>
-          <option value="fits_assembly">Part of</option>
+          <option value="fits_assembly"{% if assembly %} selected{% endif %}>Part of</option>
         </select>
       </label>
     </div>

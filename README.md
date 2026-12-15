@@ -35,7 +35,11 @@ python catalog/catalog.py serve
 
 Open **[http://127.0.0.1:8765/](http://127.0.0.1:8765/)**. Keep PowerShell open while using the catalogue. Press **Ctrl+C** to stop it.
 
+The server enables SQLite write-ahead logging (WAL) so readers can keep browsing during writes. Keep the database on a local disk. For a live backup, use SQLite's backup API. Before copying the database file alone, close the server and any importers and check that no nonempty `catalog.sqlite3-wal` file remains. Never delete the WAL file manually.
+
 If port 8765 is busy, use [port 8766](http://127.0.0.1:8766/) instead.
+
+For office editing, keep the local server running and start a separate listener with `python catalog/catalog.py serve --port 8766 --edit-lan 192.168.1.136/24`. Everyone on that subnet can view and edit the same database without a password at [the office address](http://192.168.1.136:8766/). Reviews use the server account. Stop the separate listener to end sharing.
 
 ```powershell
 python catalog/catalog.py serve --port 8766
@@ -67,7 +71,11 @@ GS technical fields, OE numbers, photos, and applications initially come from th
 
 Use **Reopen** to reconsider a link or OE. Earlier notes remain in history. The local app records the server account as reviewer.
 
-The comparison keeps supplier spellings and prefers a formatted version when several spellings share a key. It checks compatible makes for existing GS OEs, including rejected numbers, ignoring case and separators.
+Rejecting, reopening or archiving an aftermarket link removes its active references. When an imported OE loses its last approved source and has no factory support, it disappears from Pending, search and counts. Approved OEs stay visible with a **⚠ No active source** warning. Restoring the link restores its support and clears the warning. Manual entries and rejected OE decisions are preserved.
+
+Use **Match anyway** in the aftermarket list or comparison view to approve an automatically archived link without restoring its former OE numbers. The manual match survives automatic rematching. **Reopen** returns the link to automatic matching.
+
+Selectable OEs preview the GS brand family and uppercase number without separators. For example, Audi and VW share VAG, and Hyundai and Kia share HYUNDAI/KIA. Hover over the proposal to see the supplier spelling. The original evidence is retained. Existing GS OEs, including rejected numbers, are checked by compatible make and number regardless of case or separators. Adding proposals leaves existing entries unchanged.
 
 ### Read the match evidence
 
@@ -79,11 +87,17 @@ The comparison keeps supplier spellings and prefers a formatted version when sev
 | Red number | A former supporting reference. |
 | Archived row | The last supporting number disappeared. The row leaves active counts, search, and approval. Restoring support reactivates the claim with its history. |
 
-Only **active factory OEs** can establish new OE-based matches. A changed number needs its own factory evidence. Manual additions and approved aftermarket OEs alone cannot generate more matches. Part type, position, and make restrictions still apply.
+Direct OE matching requires active factory evidence. A valve block can also match through a classified assembly OE or a confirmed compressor link. Part type, position, and make restrictions still apply.
 
 **OE Source** shows the original import and other articles listing the number. Shared Voltage listings and Miessler utility references are marked separately. Direct order-code listings that never shared an OE keep their independent source.
 
 ## Compressor assemblies
+
+On a valve block, open **OE numbers**. Use **Assembly** for a number identifying the complete air supply unit, **✓** for a direct valve OE, or **×** for an invalid reference. Leave uncertain numbers pending. Review aftermarket parts independently.
+
+The **OE numbers** tab has three tables for valve blocks. **Direct** includes unclassified numbers for review. **Assembly** shows references linked to a parent. **Unlinked** holds assembly references without a parent, including pending reviews. In that table, **✓** approves the assembly classification and **Direct** approves the number as a direct replacement. Follow a suggested parent to review the relationship or use **Manage link** to change an existing selection.
+
+You can check a valve with no direct OEs or with a missing parent. Use the **Unlinked assembly OEs** filter to revisit unresolved numbers. They remain searchable and eligible for valve matches. A newly classified OE links automatically when the only matching parent is already confirmed. Saving compressor OEs and running a full rematch refresh suggestions.
 
 After imports, refresh candidate links. Repeating discovery preserves review history.
 

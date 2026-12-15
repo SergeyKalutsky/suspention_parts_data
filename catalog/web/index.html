@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"scrollIntoViewOnBoost":false}'>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="/static/favicon.ico">
   <title>GS · Suspension catalogue</title>
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/htmx.min.js"></script>
@@ -19,11 +19,11 @@
       <rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16M17 9l-3 3 3 3"/>
     </svg>
   </button>
-  <a class="logo" href="/"><b>GS</b> Suspension catalogue</a>
+  {% include "logo.html" %}
   </div>
   <form id="filters" action="/" hx-get="/" hx-target="#work" hx-push-url="true"
         hx-trigger="submit, input changed delay:320ms from:#q, change target:select" hx-sync="#work:replace">
-    <input type="hidden" name="tab" id="tab" value="{{ tab }}">
+    <input type="hidden" name="tab" id="tab" value="{{ active_tab }}">
     <label class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
     <input type="search" id="q" name="q" aria-label="Search catalogue" placeholder="GS, OE, supplier, vehicle…" value="{{ filters.q }}" autocomplete="off"></label>
     {% for name, options, label in [('category',groups,'All groups'),('gap',gaps,'All coverage'),

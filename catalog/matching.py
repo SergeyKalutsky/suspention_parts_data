@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 import zlib
+import assemblies
 
 from catalog import ROOT, add_claim, add_source, compact, encode, normalize, original_numbers, spaced_oe, tidy
 from import_collection import FOLDERS, TYPES, prepare, utility_matches
@@ -59,18 +60,34 @@ def register(db, captures):
                     zlib.compress(encode(item).encode())))
 
 
-def references(db):
+def references(db, target=None):
     visible = gs_ids(db)
-    suppliers = supplier_sources(db)
+    suppliers = supplier_sources(db, target)
     index = defaultdict(lambda: defaultdict(set))
     numbers = {}
-    for cid, code, key, brand, number in db.execute("""
+    query = """
         SELECT c.id,c.gs_code,c.search_key,c.label,c.value FROM catalog_claim c
-        WHERE c.kind='oe' AND c.status!='rejected' ORDER BY c.id"""):
+        WHERE c.kind='oe' AND c.status!='rejected'"""
+    if target:
+        query += " AND c.gs_code=?"
+    for cid, code, key, brand, number in db.execute(query + " ORDER BY c.id", (target,) if target else ()):
         if cid not in visible or not key or (code, key) not in suppliers:
             continue
         index[key][code].add(brand_family(brand))
         numbers[code, key] = number
+    # Keep assembly numbers in the valve lookup index without giving the valve
+    # a direct OE. matching_articles still enforces product type and brand.
+    for code, key, number, brand, _, _ in assemblies.classified(db, target):
+        index[key][code].add(brand_family(brand))
+        numbers[code, key] = number
+    for child, key, parent in assemblies.routes(db):
+        if target and child != target:
+            continue
+        rows = db.execute("""SELECT label,value FROM catalog_claim WHERE gs_code=?
+            AND kind='oe' AND search_key=? AND status!='rejected'""", (child,key)).fetchall()
+        for brand, number in rows:
+            index[key][child].add(brand_family(brand))
+            numbers[child,key] = number
     return index, numbers
 
 
@@ -88,7 +105,7 @@ def queues(db):
         print(folder, len(keys), "unique OEs")
 
 
-def offers(db):
+def offers(db, prefixes=None):
     # Use original listing OEs even when the order-code mapping belongs to another GS.
     voltage = defaultdict(lambda: defaultdict(list))
     for sid, listing, brand, number in db.execute("""
@@ -96,10 +113,14 @@ def offers(db):
         JOIN evidence e ON e.claim_id=x.claim_id JOIN source s ON s.id=e.source_id
         WHERE s.origin='Voltage catalog'"""):
         voltage[sid, listing][brand].append(number)
-    for cid, code, brand, number, sid, origin, raw in db.execute("""
+    query = """
         SELECT c.id,c.gs_code,x.brand,x.number,e.source_id,s.origin,e.raw FROM claim c
         JOIN aftermarket_cross_reference x ON c.id=x.claim_id
-        JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id ORDER BY c.id"""):
+        JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id"""
+    if prefixes:
+        query += " WHERE substr(c.gs_code,1,3) IN (SELECT value FROM json_each(?))"
+    params = (encode(sorted(prefixes)),) if prefixes else ()
+    for cid, code, brand, number, sid, origin, raw in db.execute(query + " ORDER BY c.id", params):
         data = json.loads(raw)
         if not isinstance(data, dict):
             continue
@@ -111,7 +132,8 @@ def offers(db):
             yield brand, number, code[:3], data.get("fitting_position", ""), sid, data, None, (cid, code)
     for signature, sid, brand, number, prefix, position, refs in db.execute("""
             SELECT signature,source_id,brand,number,prefix,position,refs FROM supplier_offer"""):
-        yield brand, number, prefix, position, sid, json.loads(refs), signature, None
+        if not prefixes or prefix in prefixes:
+            yield brand, number, prefix, position, sid, json.loads(refs), signature, None
 
 
 def attach(db, code, brand, number, sid, refs, signature, matched):
@@ -133,23 +155,43 @@ def attach(db, code, brand, number, sid, refs, signature, matched):
                        position, image_root=root)[0]
 
 
+def review_oe(db, article, claim_id, status):
+    """Rejecting the last spelling of an OE can only remove matches for that key."""
+    code = article["code"]
+    claims = [c for group in article["original_cross_references"] for c in group if c["kind"] == "oe"]
+    key = next(c["search_key"] for c in claims if c["id"] == claim_id)
+    if status == "rejected" and available(db) and not any(
+            c["id"] != claim_id and c["search_key"] == key and c["status"] != "rejected" for c in claims):
+        db.execute("""UPDATE aftermarket_oe SET active=0 WHERE active=1 AND search_key=?
+                      AND claim_id IN (SELECT id FROM claim WHERE gs_code=?)""", (key, code))
+    else:
+        # A remaining brand variant or a restored OE requires checking supplier eligibility.
+        sync(db, {code})
+
+
 def sync(db, codes=None):
     initialize(db)
-    index, numbers = references(db)
+    if not codes and assemblies.available(db):
+        assemblies.refresh(db)
+    target = next(iter(codes)) if codes and len(codes) == 1 else None
+    index, numbers = references(db, target)
     positions = dict(db.execute("""SELECT c.gs_code,t.value FROM claim c
         JOIN tech_info t ON c.id=t.claim_id JOIN evidence e ON c.id=e.claim_id
         JOIN source s ON s.id=e.source_id WHERE t.field='Fitting position'
         AND s.origin='Factory order' ORDER BY c.id"""))
     pairs = defaultdict(list)
-    for cid, brand, key, code in db.execute("""
-        SELECT c.id,x.brand,x.search_key,c.gs_code FROM claim c
-        JOIN aftermarket_cross_reference x ON x.claim_id=c.id"""):
+    query = """SELECT c.id,x.brand,x.search_key,c.gs_code FROM claim c
+               JOIN aftermarket_cross_reference x ON x.claim_id=c.id"""
+    if target:
+        query += " WHERE c.gs_code=?"
+    for cid, brand, key, code in db.execute(query, (target,) if target else ()):
         pairs[compact(brand), key, code].append(cid)
     history = {}
     new = Counter()
     # Prefer full captures for photos and technical fields. Older DB-only evidence
     # still contributes references even when a product is already linked.
-    products = sorted(offers(db), key=lambda row: row[-1] is not None)
+    prefixes = {code[:3] for code in codes} if codes else None
+    products = sorted(offers(db, prefixes), key=lambda row: row[-1] is not None)
     for brand, number, prefix, pos, sid, refs, signature, previous in products:
         if previous and (not codes or previous[1] in codes):
             for ref in refs.get("matched_oe", []):
@@ -196,15 +238,25 @@ def available(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='aftermarket_oe'").fetchone() is not None
 
 
+def manual_ids(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_aftermarket_match'").fetchone():
+        return set()
+    return {r[0] for r in db.execute("""
+        SELECT r.claim_id FROM manual_aftermarket_match m JOIN review r ON r.id=m.review_id
+        WHERE r.id=(SELECT max(id) FROM review WHERE claim_id=r.claim_id)""")}
+
+
 def archived_ids(db):
     if not available(db):
         return set()
     return {r[0] for r in db.execute(
-        "SELECT claim_id FROM aftermarket_oe GROUP BY claim_id HAVING max(active)=0")}
+        "SELECT claim_id FROM aftermarket_oe GROUP BY claim_id HAVING max(active)=0")} - manual_ids(db)
 
 
 def annotate(db, code, claims):
     suppliers = supplier_sources(db, code)
+    via = {key: "Assembly OE · unlinked" for _,key,*_ in assemblies.classified(db, code)}
+    via.update({key: "Via " + parent for child,key,parent in assemblies.routes(db) if child == code})
     for c in claims.values():
         if c["kind"] == "oe":
             originals = suppliers.get((code, c["search_key"]), [])
@@ -213,7 +265,7 @@ def annotate(db, code, claims):
                 if r["claim_id"] != c["id"] and c["qualifiers"].get("gs_edit"):
                     c["evidence"].append(dict(r, raw=json.loads(r["raw"])))
         if c["kind"] == "aftermarket":
-            c.update(matching_oes=[], former_oes=[], match_sources={}, archived=False)
+            c.update(matching_oes=[], former_oes=[], match_sources={}, assembly_matches={}, archived=False)
     if not available(db):
         return
     spellings = {}
@@ -221,7 +273,7 @@ def annotate(db, code, claims):
         SELECT m.claim_id,m.search_key,coalesce(max(CASE WHEN active THEN m.number END),max(m.number)),max(active)
         FROM aftermarket_oe m JOIN claim c ON c.id=m.claim_id WHERE c.gs_code=?
         GROUP BY m.claim_id,m.search_key ORDER BY m.search_key""", (code,)):
-        if (code, key) not in suppliers:
+        if (code, key) not in suppliers and key not in via:
             claims[cid]["archived"] = True
             continue
         # Older match rows contain the GS spelling. Recover supplier text from evidence.
@@ -238,7 +290,12 @@ def annotate(db, code, claims):
         value = spellings[cid].get(key, number)
         claims[cid]["matching_oes" if active else "former_oes"].append(value)
         if active:
-            claims[cid]["match_sources"][value] = sorted({r["origin"] for r in suppliers[code, key]})
+            claims[cid]["match_sources"][value] = sorted({r["origin"] for r in suppliers.get((code, key), [])})
+            if key in via:
+                claims[cid]["assembly_matches"][value] = via[key]
+                claims[cid]["match_sources"][value].append(via[key])
+    manual = manual_ids(db)
     for c in claims.values():
         if c["kind"] == "aftermarket":
-            c["archived"] = bool(c["archived"] or c["former_oes"]) and not c["matching_oes"]
+            c["archived"] = (c["id"] not in manual and bool(c["archived"] or c["former_oes"])
+                             and not c["matching_oes"])

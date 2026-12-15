@@ -16,20 +16,29 @@ MANUAL = "GS edit"
 MATCHED = "Matched aftermarket"
 GS_ORIGINS = (*FACTORY, MANUAL, MATCHED)
 GS_IDS = """
-    SELECT DISTINCT e.claim_id FROM evidence e JOIN source s ON s.id=e.source_id
-    WHERE s.origin IN (?,?,?,?,?)
-    EXCEPT SELECT json_extract(e.raw,'$.replaces') FROM evidence e JOIN source s ON s.id=e.source_id
-    WHERE s.origin='GS edit' AND json_extract(e.raw,'$.replaces') IS NOT NULL
+    SELECT claim_id FROM evidence WHERE source_id IN
+        (SELECT id FROM source WHERE origin IN (?,?,?,?,?))
+    EXCEPT SELECT json_extract(raw,'$.replaces') FROM evidence
+    WHERE source_id IN (SELECT id FROM source WHERE origin='GS edit')
+      AND json_extract(raw,'$.replaces') IS NOT NULL
 """
 
 
-def gs_ids(db):
+def gs_ids(db, *, show_linked_for=None):
     ids = {r[0] for r in db.execute(GS_IDS, GS_ORIGINS)}
     for child, key, parent in assemblies.routes(db):
         rows = db.execute("""SELECT c.id,c.gs_code FROM claim c JOIN original_cross_reference x
             ON x.claim_id=c.id WHERE c.kind='oe' AND x.search_key=? AND c.gs_code IN (?,?)
             ORDER BY c.id""", (key,parent,child)).fetchall()
-        ids.difference_update(r["id"] for r in rows if r["gs_code"] == child)
+        children = [r["id"] for r in rows if r["gs_code"] == child]
+        if child == show_linked_for and children:
+            # Display one current source record per routed number, even for
+            # supplier-only references. The stored OE still belongs to the pump.
+            chosen = max(ids.intersection(children), default=children[0])
+            ids.difference_update(children)
+            ids.add(chosen)
+        else:
+            ids.difference_update(children)
         parents = [r["id"] for r in rows if r["gs_code"] == parent]
         if parents and ids.isdisjoint(parents):
             ids.add(parents[0])
@@ -57,12 +66,18 @@ def supplier_sources(db, code=None):
     return sources
 
 
-def gs_only(db, article):
-    ids = gs_ids(db)
+def gs_only(db, article, *, ids=None, removed=None, show_linked=False):
+    if ids is None:
+        ids = gs_ids(db, show_linked_for=article["code"] if show_linked else None)
     article["assemblies"] = assemblies.links(db, article["code"])
+    classified = {r["id"] for r in assemblies.classified(db, article["code"])}
     routed = {compact(n) for a in article["assemblies"] if a["parent"] == article["code"]
               and a["status"] == "confirmed" for n in a["numbers"]}
+    if show_linked:
+        routed.update(compact(n) for a in article["assemblies"] for n in a["numbers"])
     def keep(c):
+        if c["kind"] == "oe_text" and c["status"] == "rejected":
+            return False
         if c["id"] not in ids or (c["kind"] == "identifier" and c["field"] not in FACTORY):
             return False
         if c["kind"] != "oe" or c["search_key"] not in routed:
@@ -83,14 +98,28 @@ def gs_only(db, article):
         prior = c
         while prior["qualifiers"].get("gs_edit"):
             previous = next((e["raw"].get("replaces") for e in prior["evidence"] if e["origin"] == MANUAL), None)
-            prior = original.get(previous)
-            if not prior or prior["search_key"] != c["search_key"] or prior["id"] >= c["id"]:
+            previous = original.get(previous)
+            if not previous or previous["search_key"] != c["search_key"] or previous["id"] >= prior["id"]:
                 break
+            prior = previous
             c["evidence"].extend(e for e in prior["evidence"] if e["origin"] == MATCHED)
         if c["kind"] == "oe":
+            c["from_aftermarket"] = bool(prior["qualifiers"].get("gs_proposal"))
             c["evidence"] = [e for e in c["evidence"]
                              if e["origin"] != MATCHED or e["raw"].get("cross_id") in approved]
     link_sources(article, products)
+    # Keep historical claims for audit and relinking, never as active pending OEs.
+    retained = []
+    for c, in article["original_cross_references"]:
+        if c.get("from_aftermarket") and c["search_key"] not in routed and not (c["suppliers"] or c["added_from"] or c["cross_sources"]):
+            if c["status"] in ("candidate", "needs_review") and c["id"] not in classified:
+                if removed is not None:
+                    removed.append(c)
+                continue
+            if c["status"] == "confirmed":
+                c["missing_source"] = True
+        retained.append([c])
+    article["original_cross_references"] = retained
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='oe_annotation'").fetchone():
         notes = {r["claim_id"]: dict(r) for r in db.execute("""
             SELECT a.* FROM oe_annotation a JOIN claim c ON c.id=a.claim_id WHERE c.gs_code=?
@@ -148,7 +177,8 @@ def comparison(article, cross_id):
                     existing["basis"] == basis and existing["number"].isalnum() and not number.isalnum()):
                 existing.update(brand=brand, number=number, basis=basis, evidence=evidence)
             return
-        offers[token] = dict(brand=brand, brands=[brand], number=number, basis=basis, evidence=evidence)
+        offers[token] = dict(brand=brand, brands=[brand], number=number, basis=basis, evidence=evidence,
+                             gs_brand=oe_brands.review_brand(brand), gs_number=key.upper())
 
     for evidence in cross["evidence"]:
         raw = evidence["raw"]
@@ -184,8 +214,20 @@ def comparison(article, cross_id):
 
 
 def decision(db, claim_id, status, note):
-    db.execute("INSERT INTO review(claim_id,status,reviewer,note) VALUES (?,?,?,?)",
-               (claim_id, status, getuser(), note))
+    return db.execute("INSERT INTO review(claim_id,status,reviewer,note) VALUES (?,?,?,?)",
+                      (claim_id, status, getuser(), note)).lastrowid
+
+
+def match_archived(db, article, claim_id):
+    cross = next((c for group in article["aftermarket_cross_references"]
+                  for c in group if c["id"] == claim_id), None)
+    if not cross or not cross["archived"] or cross["status"] == "rejected":
+        raise BadRequest("Only automatically archived matches can be restored.")
+    # Tie the override to this review so reopening it restores automatic matching.
+    db.execute("""CREATE TABLE IF NOT EXISTS manual_aftermarket_match (
+        review_id INTEGER PRIMARY KEY REFERENCES review(id) ON DELETE CASCADE)""")
+    review_id = decision(db, claim_id, "confirmed", "Manually matched without an active OE")
+    db.execute("INSERT INTO manual_aftermarket_match VALUES (?)", (review_id,))
 
 
 def gs_claims(article):
@@ -299,7 +341,7 @@ def prepare_offers(article, product):
                                         suppliers=known[key][0]["suppliers"] if known[key] else []))
 
 
-def match(db, article, product, selected):
+def match(db, article, product, selected, removed=()):
     cross = product["cross"]
     if cross.get("archived") or cross["status"] == "rejected" or not selected <= product["offers"].keys():
         raise BadRequest("Invalid selection.")
@@ -309,17 +351,19 @@ def match(db, article, product, selected):
     for c in gs_claims(article).values():
         if c["kind"] == "oe":
             known[c["search_key"]].append(c)
+    for c in removed:
+        known[c["search_key"]].append(c)
     for token, offer in product["offers"].items():
         if token not in selected:
             continue
-        make, number, evidence = offer["brand"], offer["number"], offer["evidence"]
+        make, number, evidence = offer["gs_brand"], offer["gs_number"], offer["evidence"]
         key = compact(number)
         if any(a["child"] == article["code"] and key in map(compact, a["numbers"])
                for a in article["assemblies"]):
             raise Conflict("This OE belongs to the compressor assembly.")
         current = next((c for c in known[key] if compatible_make(make, c["brand"])), None)
         source = add_source(db, MATCHED, evidence["location"], evidence["revision"])
-        raw = dict(cross_id=cross["id"], article=product["scope"], brand=make, number=number,
+        raw = dict(cross_id=cross["id"], article=product["scope"], brand=offer["brand"], number=offer["number"],
                    brands=offer["brands"], basis=offer["basis"], origin=evidence["origin"], locator=evidence["locator"])
         locator = f"{product['scope']} · {offer['basis']}"
         if current:
@@ -338,6 +382,15 @@ def match(db, article, product, selected):
 def review_cross(db, article, kind, claim_id, status, note=""):
     groups = article["aftermarket_cross_references" if kind == "aftermarket" else "original_cross_references"]
     claim = next((c for group in groups for c in group if c["id"] == claim_id), None)
+    if claim and kind == claim["kind"] == "oe" and article["code"].startswith("AVB"):
+        annotation = claim.get("annotation", {})
+        if status in {"assembly", "confirmed", "needs_review"}:
+            scope = {"assembly":"fits_assembly", "confirmed":"direct_replacement",
+                     "needs_review":annotation.get("scope", "")}[status]
+            save_annotation(db, claim_id, dict(annotation, scope=scope))
+            if status == "assembly":
+                status = "confirmed"
+                note = "Classified as assembly OE"
     if (not claim or claim["kind"] != kind or claim.get("archived")
             or status not in {"confirmed", "rejected", "needs_review"}):
         raise BadRequest("Invalid cross-reference review.")

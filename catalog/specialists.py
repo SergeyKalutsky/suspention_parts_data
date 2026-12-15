@@ -15,6 +15,10 @@ PART_TYPES = {
     "valve, compressed air system": "AVB",
 }
 BRAND_FAMILIES = {
+    "hyundai": "hyundaikia", "kia": "hyundaikia", "kiahyundai": "hyundaikia",
+    "huynday": "hyundaikia", "huyndaykia": "hyundaikia",
+    "bent": "vag", "audifaw": "vag", "cupra": "vag", "toyot": "toyota",
+    "porsche": "vag", "lambo": "vag", "lamborghini": "vag",
     "audi": "vag", "vw": "vag", "volkswagen": "vag", "bentley": "vag", "skoda": "vag", "seat": "vag",
     "maybach": "mercedesbenz", "rangerover": "landrover", "lexus": "toyota",
     "jeep": "chrysler", "dodge": "chrysler", "ram": "chrysler",

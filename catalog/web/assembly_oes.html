@@ -1,0 +1,8 @@
+<nav class="oe-views" aria-label="OE relationships">
+  {% for view, label, rows in [('oe','Direct',sections.direct_oe),
+                              ('assembly_oe','Assembly',sections.assembly_oe),
+                              ('assembly_waiting','Unlinked',sections.assembly_waiting)] %}
+    {{ jump(link(code,view),label ~ '  ' ~ rows|length,'oe-view',active_tab==view) }}
+  {% endfor %}
+  {{ jump(link(code,'assemblies'),'Manage links →','manage-links') }}
+</nav>

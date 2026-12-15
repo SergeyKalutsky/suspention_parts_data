@@ -1,6 +1,7 @@
 import argparse
 from contextlib import closing, contextmanager
 import hashlib
+from ipaddress import IPv4Address, IPv4Interface
 import json
 from pathlib import Path
 import re
@@ -372,6 +373,9 @@ def main():
     review.add_argument("--note", required=True)
     serve = commands.add_parser("serve", help="Open the local catalog")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--share-address", type=IPv4Address, help="Local office IPv4 address for a separate shared listener")
+    serve.add_argument("--allow-client", type=IPv4Address, help="Only allow this coworker's IPv4 address")
+    serve.add_argument("--edit-lan", type=IPv4Interface, help="Separate editing listener on an office IP/prefix")
     args = parser.parse_args()
     if args.command != "seed" and not args.db.is_file():
         parser.error("Database missing. Run the seed command first.")
@@ -379,7 +383,20 @@ def main():
         if args.command == "serve":
             from web import serve_catalog
 
-            serve_catalog(args.db, args.port)
+            if args.edit_lan:
+                lan = args.edit_lan
+                if (args.share_address or args.allow_client or not lan.network.is_private
+                        or lan.ip.is_loopback or lan.ip.is_unspecified or lan.ip.is_reserved):
+                    parser.error("Use --edit-lan alone with a private office interface and prefix.")
+                serve_catalog(args.db, args.port, lan.ip, edit_network=lan.network)
+                return
+            if bool(args.share_address) != bool(args.allow_client):
+                parser.error("Provide both --share-address and --allow-client for sharing.")
+            if args.share_address:
+                for address in (args.share_address, args.allow_client):
+                    if not address.is_private or address.is_loopback or address.is_unspecified or address.is_reserved:
+                        parser.error("Sharing requires private network addresses.")
+            serve_catalog(args.db, args.port, args.share_address, args.allow_client)
             return
         with closing(connect(args.db)) as db:
             if args.command == "seed":

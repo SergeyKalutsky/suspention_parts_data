@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GS · Assemblies</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css"></head>
-<body><header class="top"><a class="logo" href="/"><b>GS</b> Suspension catalogue</a> <a href="/?gap=assembly_pending&tab=assemblies">Review queue →</a></header>
+<title>GS · Assemblies</title><link rel="icon" href="/static/favicon.ico"><link rel="stylesheet" href="/static/style.css"></head>
+<body><header class="top">{% include "logo.html" %} <a href="/?gap=assembly_pending&tab=assemblies">Review queue →</a></header>
 <main class="assembly-index">
 <h1>Compressor assemblies</h1>
 <p>{{ pairs|length }} pairs · {{ stats.confirmed }} confirmed · {{ stats.pending }} pending · {{ stats.rejected }} rejected</p>

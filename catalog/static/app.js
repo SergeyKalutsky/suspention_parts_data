@@ -49,6 +49,12 @@ customElements.define("brand-picker", class extends HTMLElement {
 });
 
 document.addEventListener("change", event => {
+    if (event.target.id === "unchecked-only") {
+        const status = document.querySelector('#filters select[name="checked"]');
+        status.value = event.target.checked ? "0" : "";
+        status.dispatchEvent(new Event("change", { bubbles: true }));
+        return;
+    }
     const form = event.target.closest(".match-form");
     if (!form) return;
     const all = form.querySelector(".select-all-oes input");

@@ -16,8 +16,7 @@ button:disabled {opacity:.4;cursor:default}
 #toggle-articles[aria-expanded=false] svg {transform:scaleX(-1)}
 #work.articles-hidden {grid-template: minmax(0,1fr) / minmax(0,1fr)}
 #work.articles-hidden aside {display:none}
-.logo {font-size:17px;font-weight:600;white-space:nowrap;letter-spacing:-.3px}
-.logo b {background:#74e0cc;color:#102f3c;padding:5px 8px;border-radius:6px;letter-spacing:-1px;font-size:18px}
+.logo img {box-sizing:content-box;background:white;padding:4px;border-radius:50%}
 form {flex:1}
 .search {flex:1;position:relative}
 .search svg {position:absolute;left:12px;color:#516779}
@@ -28,7 +27,9 @@ form input,select {color:#183346;border:none;height:38px}
 #work {flex:1;min-height:0;display:grid;grid-template-columns:clamp(260px,24vw,365px) minmax(0,1fr)}
 aside,main {display:flex;flex-direction:column;min-height:0;min-width:0}
 aside {background:#f6f9fb;border-right:1px solid #ccd9e2}
-.rail-head {padding:16px 19px;justify-content:space-between;border-bottom:1px solid var(--line)}
+.rail-head {padding:13px 19px;justify-content:space-between;border-bottom:1px solid var(--line);flex-wrap:wrap;row-gap:6px}
+.unchecked-only {display:flex;align-items:center;gap:7px;flex-basis:100%;font-size:13px;cursor:pointer}
+.unchecked-only input {margin:0;width:15px;height:15px;padding:0;cursor:pointer}
 .rail-head strong {font-size:16px}
 .rail-head span,small {font-size:12px;color:var(--muted)}
 #list,.pane {overflow:auto;scrollbar-width:thin;scrollbar-color:#b3c5d0 transparent}
@@ -97,7 +98,9 @@ body:has(.htmx-request) .top {box-shadow:inset 0 -3px #74e0cc}
   form select {min-width:0;flex:1;padding:5px}
   .search {flex-basis:100%}
   #work {grid-template-columns:100%;grid-template-rows:auto minmax(0,1fr)}
-  .rail-head {display:none}
+  .rail-head {padding:6px 10px}
+  .rail-head strong {display:none}
+  .unchecked-only {flex-basis:auto}
   #list {display:flex}
   #list a {min-width:187px;padding:9px}
   #list small:not(.count) {display:none!important}
@@ -179,14 +182,24 @@ brand-picker:has(input:read-only) #brand-help {display:none}
 :is(#oe,#aftermarket) tr[data-status=confirmed]:hover td {background:#e4f6e9}
 :is(#oe,#aftermarket) tr[data-status=rejected]:hover td {background:#ffe8e8}
 #oe th:first-child {width:16%}
+.oe-views {display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-top:14px;font-size:13px}
+.oe-view {color:var(--muted);padding:7px 13px;border-radius:6px;white-space:pre;font-weight:600}
+.oe-view:hover {background:#f0f5f7}
+.oe-view[aria-current] {background:var(--soft);color:var(--accent);box-shadow:inset 0 0 0 1px #bde1da}
+.manage-links,.via-assembly {color:var(--accent);font-weight:600}
+.manage-links {margin-left:auto}
+.valve-oes .actions-heading {width:183px}
+.valve-oes tr {scroll-margin-top:120px}
+.valve-oes tr:target td {box-shadow:inset 0 2px var(--accent)}
+.valve-oes button[value=assembly] {background:#e8f5f3;font-size:12px}
 .actions-heading {width:98px;text-align:right}
 .review {justify-content:flex-end;gap:6px}
 .review button {display:grid;place-items:center;padding:6px;color:var(--accent)}
 .review svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .review button[value=confirmed] {color:#147347;border-color:#a1cfb5}
 .review button[value=confirmed]:hover {background:#dcf6e6}
-:is(.review,.match-form) button[value=rejected] {color:#ad302e;border-color:#edb8b8}
-:is(.review,.match-form) button[value=rejected]:hover {background:#ffe5e5}
+:is(.review,.match-form) button:is([value=rejected],.delete-text) {color:#ad302e;border-color:#edb8b8}
+:is(.review,.match-form) button:is([value=rejected],.delete-text):hover {background:#ffe5e5}
 dialog.review-dialog {width:min(94vw,420px)}
 .review-dialog[data-status=rejected] .primary {background:#af302f;border-color:#af302f}
 @media(max-width:600px){#oe table {min-width:540px}}
@@ -215,7 +228,7 @@ dialog.review-dialog {width:min(94vw,420px)}
 .number-options label {background:#f1f5f8;padding:6px;cursor:pointer}
 .assembly-form input[name=note] {flex:1;min-width:145px}
 .badge.pending {background:#fff0d7;color:#814800}
-@media(min-width:1001px) and (max-width:1170px){.top {gap:12px}.top .logo {font-size:14px}.top select {max-width:148px}}
+@media(min-width:1001px) and (max-width:1170px){.top {gap:12px}.top select {max-width:148px}}
 
 #aftermarket table {min-width:750px}
 #aftermarket th:first-child {width:17%}
