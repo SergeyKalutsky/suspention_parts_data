@@ -13,7 +13,6 @@
         <small>{{ group.grouper }}</small>
         {% for ref in group.list %}
           <div>{{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}
-            {% if ref.status!='confirmed' %}<small>{{ {'candidate':'Reported','needs_review':'Pending'}.get(ref.status,ref.status|capitalize) }}</small>{% endif %}
             {% if not c.suppliers and ref.matching_oes %}<small>via {{ ref.matching_oes|join(', ') }}</small>{% endif %}
           </div>
         {% endfor %}
@@ -36,7 +35,7 @@
         <small class="count{{ ' empty' if not item.aftermarket and not item.oe_count }}">{{ item.aftermarket }} aftermarket · {{ item.oe_count }} OEM</small>
       </div>
       <span>{{ item.application or groups[item.code[:3]] }}</span>
-      <small>{{ item.position or groups[item.code[:3]] }}{% if item.voltage_only %} · Voltage only{% endif %}</small>
+      <small>{{ item.position or groups[item.code[:3]] }}{% if item.voltage_only %} · Voltage only{% endif %}{% if item.has_notes %} · <b class="match">Notes</b>{% endif %}</small>
       {% if item.links %}<small class="match">{{ 'Components' if item.code.startswith('ASC') else 'Part of' }} · {{ item.links|length }}{{ ' · review' if 'pending' in item.links }}</small>{% endif %}
       {% if item.matches %}<small class="match">{{ item.matches|join(' · ') }}</small>{% endif %}
     </a>
@@ -59,6 +58,9 @@
         <button type="submit" name="checked" value="{{ 0 if article.checked else 1 }}"
                 role="checkbox" aria-checked="{{ article.checked|lower }}">Checked</button>
       </form>
+      <button type="button" class="notes-preview" data-open-notes aria-haspopup="dialog">
+        {% if article.notes %}<b>Notes</b> · {{ article.notes|truncate(120) }}{% else %}+ Add notes{% endif %}
+      </button>
       {% for pair in article.assemblies if pair.status=='confirmed' %}
       <a class="reference" href="{{ url_for('workspace', code=pair.parent if code==pair.child else pair.child, tab='assemblies') }}">{{ 'Part of ' ~ pair.parent if code==pair.child else 'Contains ' ~ pair.child }}</a>
       {% endfor %}
@@ -73,6 +75,22 @@
       {% endif %}
     </div>
   </div>
+  <dialog class="editor notes-dialog" aria-labelledby="notes-title">
+    <form action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
+      <input type="hidden" name="action" value="notes">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      {% if product %}<input type="hidden" name="cross" value="{{ request.args.get('cross') }}">{% endif %}
+      <div class="editor-bar"><h2 id="notes-title">Article notes · {{ code }}</h2>
+        <button type="button" data-close-editor aria-label="Close">×</button>
+      </div>
+      <textarea name="notes" aria-labelledby="notes-title" rows="8" maxlength="16000" autofocus>{{ article.notes }}</textarea>
+      <small>To remove notes, clear the text and save.</small>
+      <div class="editor-actions">
+        <button type="button" data-close-editor>Cancel</button>
+        <button class="primary" type="submit">Save notes</button>
+      </div>
+    </form>
+  </dialog>
   <textarea id="summary" hidden>GS {{ code }} · {{ groups[code[:3]] }}
 {% if index is not none %}{{ rows[index].application }} {{ rows[index].position }}{% endif %}
 {% for key in ['oe','aftermarket'] %}

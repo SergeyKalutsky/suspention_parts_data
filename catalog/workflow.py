@@ -70,8 +70,9 @@ def gs_only(db, article):
         return True
 
     # Read shared listing references before projecting the article onto GS fields.
-    products = [comparison(article, c["id"]) for group in article["aftermarket_cross_references"]
-                for c in group]
+    approved = {c["id"] for group in article["aftermarket_cross_references"]
+                for c in group if c["status"] == "confirmed" and not c["archived"]}
+    products = [comparison(article, cross_id) for cross_id in sorted(approved)]
     original = {c["id"]: c for group in article["original_cross_references"] for c in group}
     for key in ("tech_info", "applications"):
         article[key] = [c for c in article[key] if keep(c)]
@@ -86,6 +87,9 @@ def gs_only(db, article):
             if not prior or prior["search_key"] != c["search_key"] or prior["id"] >= c["id"]:
                 break
             c["evidence"].extend(e for e in prior["evidence"] if e["origin"] == MATCHED)
+        if c["kind"] == "oe":
+            c["evidence"] = [e for e in c["evidence"]
+                             if e["origin"] != MATCHED or e["raw"].get("cross_id") in approved]
     link_sources(article, products)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='oe_annotation'").fetchone():
         notes = {r["claim_id"]: dict(r) for r in db.execute("""
@@ -118,7 +122,7 @@ def link_sources(article, products):
                 c["cross_sources"].append(dict(
                     cross_id=cross["id"], article=product["scope"], matching_oes=cross["matching_oes"],
                     basis=offer["basis"] if offer else "Utility number",
-                    status="archived" if cross["archived"] else cross["status"]))
+                    status=cross["status"]))
 
 
 def comparison(article, cross_id):
@@ -233,9 +237,16 @@ def save_field(db, article, form):
             raise Conflict("Change assembly routing on the Assemblies tab first.")
         if not compact(value) or len(value) > 100 or any(s in value for s in ",;\n"):
             raise BadRequest("Enter one OE number.")
-        if any(c["kind"] == "oe" and c["id"] != old_id and c["search_key"] == compact(value)
-               and compatible_make(label, c["brand"]) for c in claims.values()):
-            raise Conflict("This OE is already listed.")
+        key = compact(value)
+        branding = bool(label) and claims.get(old_id, {}).get("search_key") == key
+        for c in claims.values():
+            if c["kind"] != "oe" or c["id"] == old_id or c["search_key"] != key:
+                continue
+            # Existing unbranded variants and rejected rows do not reserve a brand.
+            if branding and (not c["brand"] or c["status"] == "rejected"):
+                continue
+            if compatible_make(label, c["brand"]):
+                raise Conflict("This OE is already listed.")
     if not old_id and any(c["kind"] == kind and c.get("field") == label and c.get("value") == value
                           for c in claims.values()):
         return

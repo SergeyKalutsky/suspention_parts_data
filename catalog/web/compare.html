@@ -43,10 +43,13 @@
       <input type="hidden" name="action" value="match"><input type="hidden" name="claim" value="{{ product.cross.id }}">
       <h3>OE numbers for review</h3>
       {% set selectable = not product.cross.archived and product.cross.status!='rejected' %}
-      {% if selectable and product.offers %}<small>Selected numbers go to GS for individual approval. Existing decisions are preserved.</small>{% endif %}
+      {% if selectable and product.offers %}
+      <small>Selected numbers go to GS for individual approval. Existing decisions are preserved.</small>
+      <label class="select-all-oes"><input type="checkbox" checked> Select all</label>
+      {% endif %}
       <div class="offers">
       {% for token,o in product.offers.items() %}
-        <label>{% if selectable %}<input type="checkbox" name="oe" value="{{ token }}" {{ 'checked' if not o.former and o.basis=='Article OE' and product.cross.status!='confirmed' }}>{% endif %}
+        <label>{% if selectable %}<input type="checkbox" name="oe" value="{{ token }}" checked>{% endif %}
         {% if o.former %}<span class="badge">Former</span>{% endif %}
         <span>{{ o.brands|join(' / ') }} <b>{{ o.number }}</b></span><small>{{ o.basis }}</small></label>
       {% endfor %}

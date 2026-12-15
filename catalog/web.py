@@ -44,6 +44,7 @@ def article_list(db, query):
     gap = query.get("gap", [""])[0]
     checked = query.get("checked", [""])[0]
     marked = {row[0] for row in db.execute("SELECT gs_code FROM checked_article")}
+    annotated = {row[0] for row in db.execute("SELECT gs_code FROM article_notes")}
     articles = {
         row["code"]: dict(row, application="", position="", original_crosses=[],
                          matches=set(), applications=0, manufacturer_codes=0, brands=set(), aftermarket=0)
@@ -100,6 +101,7 @@ def article_list(db, query):
     results = []
     for article in articles.values():
         article["checked"] = article["code"] in marked
+        article["has_notes"] = article["code"] in annotated
         if checked in ("0", "1") and article["checked"] != (checked == "1"):
             continue
         if category and article["code"][:3] != category:
@@ -174,7 +176,8 @@ def article_detail(db, gs_code):
     for name in ("original_cross_references", "aftermarket_cross_references"):
         tables[name] = cross_groups(tables[name])
     checked = db.execute("SELECT 1 FROM checked_article WHERE gs_code=?", (gs_code,)).fetchone()
-    return dict(article, **tables, photos=photos, checked=bool(checked))
+    notes = db.execute("SELECT notes FROM article_notes WHERE gs_code=?", (gs_code,)).fetchone()
+    return dict(article, **tables, photos=photos, checked=bool(checked), notes=notes[0] if notes else "")
 
 
 
@@ -240,6 +243,10 @@ def create_app(db_path=DATABASE):
         oe_brands.initialize(conn)
         conn.execute("""CREATE TABLE IF NOT EXISTS checked_article (
             gs_code TEXT PRIMARY KEY REFERENCES article(code) ON DELETE CASCADE
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS article_notes (
+            gs_code TEXT PRIMARY KEY REFERENCES article(code) ON DELETE CASCADE,
+            notes TEXT NOT NULL
         )""")
 
     def db():
@@ -317,7 +324,19 @@ def create_app(db_path=DATABASE):
             full = detail(code)
             product = comparison(full, claim_id) if action == "match" else None
             article = gs_only(conn, full)
-            if action == "check":
+            if action == "notes":
+                notes = request.form.get("notes")
+                if notes is None or len(notes) > 16000:
+                    abort(400)
+                notes = notes.strip()
+                if notes:
+                    conn.execute("""INSERT INTO article_notes (gs_code, notes) VALUES (?, ?)
+                                    ON CONFLICT(gs_code) DO UPDATE SET notes=excluded.notes""", (code, notes))
+                else:
+                    conn.execute("DELETE FROM article_notes WHERE gs_code=?", (code,))
+                tab = request.form.get("tab")
+                cross = request.form.get("cross", type=int)
+            elif action == "check":
                 value = request.form.get("checked")
                 advance = filters.get("checked") in ("0", "1") and filters["checked"] != value
                 if advance:

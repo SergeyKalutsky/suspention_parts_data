@@ -1,0 +1,1 @@
+When the user requests changes to the catalogue site, check whether its local server is running. If it is live, restart it after testing with the same configuration and verify the updated site responds. Leave a stopped server stopped unless asked to start it.

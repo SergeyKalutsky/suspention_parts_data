@@ -48,9 +48,30 @@ customElements.define("brand-picker", class extends HTMLElement {
     }
 });
 
+document.addEventListener("change", event => {
+    const form = event.target.closest(".match-form");
+    if (!form) return;
+    const all = form.querySelector(".select-all-oes input");
+    if (!all) return;
+    const options = form.querySelectorAll('input[name="oe"]');
+    if (event.target === all) {
+        for (const option of options) option.checked = all.checked;
+    } else {
+        const count = form.querySelectorAll('input[name="oe"]:checked').length;
+        all.checked = count === options.length;
+        all.indeterminate = count > 0 && !all.checked;
+    }
+});
+
 document.addEventListener("click", event => {
     const close = event.target.closest("[data-close-editor]");
     if (close) return close.closest("dialog").close();
+    if (event.target.closest("[data-open-notes]")) {
+        const dialog = document.querySelector(".notes-dialog");
+        dialog.querySelector("form").reset();
+        dialog.showModal();
+        return;
+    }
     const decision = event.target.closest("[data-review]");
     if (decision) {
         const dialog = document.querySelector(".review-dialog");
@@ -66,7 +87,7 @@ document.addEventListener("click", event => {
     }
     const trigger = event.target.closest("[data-editor]");
     if (!trigger) return;
-    const dialog = trigger.closest("main").querySelector("dialog.editor:not(.review-dialog)");
+    const dialog = trigger.closest("main").querySelector("dialog.editor:not(.review-dialog,.notes-dialog)");
     const form = dialog.querySelector("form");
     const fields = form.elements;
     const row = JSON.parse(trigger.dataset.editor);

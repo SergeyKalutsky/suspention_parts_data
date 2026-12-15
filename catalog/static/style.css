@@ -140,6 +140,7 @@ body:has(.htmx-request) .top {box-shadow:inset 0 -3px #74e0cc}
 .no-photo {display:grid;place-items:center;background:#f3f6f8;color:var(--muted);border:1px dashed #cbd9df;border-radius:6px}
 .match-form {display:block;background:#f2f7f8;padding:12px;margin:12px 0;border:1px solid var(--line);border-radius:8px}
 .match-form h3 {margin-top:0}
+.select-all-oes {display:flex;align-items:center;gap:8px;margin:10px 0 0 6px;width:fit-content;font-size:13px;font-weight:600;cursor:pointer}
 .offers {max-height:210px;overflow:auto;margin:10px 0;background:white}
 .offers label,.offers > div {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;padding:6px;border-bottom:1px solid var(--line)}
 .offers label:has(input) {cursor:pointer}
@@ -195,6 +196,9 @@ dialog.review-dialog {width:min(94vw,420px)}
 .article-check [aria-checked=true] {background:var(--soft);border-color:var(--accent);color:var(--accent)}
 .article-check [aria-checked=true]::before {content:"✓";background:var(--accent);border-color:var(--accent);color:white}
 .checked-mark {color:var(--accent)}
+.notes-preview {display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font-size:13px;border:0;padding:3px 0;margin-bottom:3px}
+.notes-preview:hover {text-decoration:underline}
+.notes-dialog input[type=hidden] {display:none}
 .assembly-index {display:block;overflow:auto;max-width:1280px;width:100%;margin:auto;padding:26px}
 .assembly-index th {top:0}
 .assembly-card {border:1px solid var(--line);border-radius:8px;padding:14px 18px;margin-bottom:16px;scroll-margin-top:70px}
