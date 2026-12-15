@@ -19,6 +19,7 @@
   {{ jump(link(code,'aftermarket'),'← All crosses') }} <strong>{{ product.scope }}</strong>
   {% if product.cross.archived %}<span class="badge rejected">Archived · no active OE match</span>{% elif product.cross.status=='confirmed' %}<span class="badge confirmed">Matched</span>{% endif %}
 </div>
+{{ aftermarket_notes(product.cross, product.scope) }}
 <div class="compare">
   <section>
     <h2>GS · {{ code }}</h2>
@@ -33,7 +34,7 @@
   </section>
   <section>
     <h2>{{ product.scope }}</h2>
-    {% if product.cross.matching_oes %}<p>Matching OEs · <b>{{ product.cross.matching_oes|join(', ') }}</b></p>{% endif %}
+    {% if product.cross.matching_oes %}<p>Matching OEs · <b>{% for n, confirmed in ordered_matches(product.cross.matching_oes, sections.confirmed_oes) %}{% if confirmed %}<span class="confirmed-oe" title="Confirmed">{{ n }}</span>{% else %}{{ n }}{% endif %}{{ ', ' if not loop.last }}{% endfor %}</b></p>{% endif %}
     {% for number,suppliers in product.cross.match_sources.items() %}
       <div><small>{{ suppliers|join(', ') }} → OE {{ number }} → {{ product.scope }}</small></div>
     {% endfor %}
@@ -64,6 +65,9 @@
       {% if product.cross.status=='rejected' %}<p>Rejected cross</p>
       {% elif selectable and (product.offers or product.cross.status!='confirmed') %}
       <button class="primary" type="submit">{% if not product.offers %}Approve match{% elif product.cross.status=='confirmed' %}Add selected OEs for review{% else %}Approve match & queue selected OEs{% endif %}</button>
+      {% if product.cross.status!='confirmed' %}
+      <button type="button" value="rejected" data-review="{{ product.scope }}" title="Reject match" aria-haspopup="dialog">Reject match</button>
+      {% endif %}
       {% endif %}
     </form>
     <h3>Technical information</h3>{{ facts(product.tech) }}

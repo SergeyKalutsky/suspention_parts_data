@@ -5,10 +5,36 @@ from tempfile import NamedTemporaryFile
 import unittest
 
 from catalog import add_claim, add_source, connect
-from web import create_app
+from web import article_view, create_app
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_oe_order_by_status_group_then_factory_then_unique_aftermarket_count(self):
+        def oe(number, suppliers, articles, status="confirmed"):
+            refs = [{"article": a} for a in articles]
+            return [dict(kind="oe", number=number, suppliers=suppliers, evidence=[],
+                         status=status, added_from=refs[:1], cross_sources=refs)]
+
+        rows = article_view(dict(
+            original_cross_references=[
+                oe("E", [], ["One"], "rejected"),
+                oe("F", ["YOUKEY"], [], "rejected"),
+                oe("G", [], ["One", "Two"], "rejected"),
+                oe("H", ["YOUKEY"], ["One", "Two"], "rejected"),
+                oe("I", [], ["One"], "needs_review"),
+                oe("J", ["YOUKEY"], [], "candidate"),
+                oe("K", [], ["One", "Two"], "candidate"),
+                oe("L", ["YOUKEY"], ["One"], "needs_review"),
+                oe("A", [], ["One", "ONE"]),
+                oe("B", ["YOUKEY"], []),
+                oe("C", [], ["One", "Two"]),
+                oe("D", ["YOUKEY"], ["One"]),
+            ],
+            aftermarket_cross_references=[], tech_info=[], applications=[], photos=[], assemblies=[],
+        ))["oe"]
+        self.assertEqual([row["value"] for row in rows],
+                         ["D", "B", "C", "A", "L", "J", "K", "I", "H", "F", "G", "E"])
+
     def setUp(self):
         with NamedTemporaryFile(suffix=".sqlite3", delete=False) as file:
             self.path = Path(file.name)
@@ -54,6 +80,29 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.post(action="check", checked="0").status_code, 303)
         self.assertFalse(self.client.get("/api/articles/ASC0002").json["checked"])
         self.assertEqual(codes("checked=1"), [])
+
+    def test_aftermarket_notes(self):
+        def part(code="ASC0002"):
+            return self.client.get("/api/articles/" + code).json["aftermarket_cross_references"][0][0]
+
+        cross = part()["id"]
+        form = dict(action="aftermarket_notes", claim=cross, tab="aftermarket", notes="Check\n<fit>")
+        self.assertEqual(self.post(**dict(form, claim=part("ASC0001")["id"])).status_code, 400)
+        self.assertEqual(self.post(**form).status_code, 303)
+        self.client = create_app(self.path).test_client()
+        self.assertEqual(part()["notes"], form["notes"])
+        self.assertEqual(part()["status"], "candidate")
+        for suffix in ("?tab=aftermarket", f"?cross={cross}"):
+            page = self.client.get("/articles/ASC0002" + suffix)
+            self.assertIn(b'Notes for Miessler 123-45', page.data)
+            self.assertIn(b'Check\n&lt;fit&gt;</small>', page.data)
+        self.assertEqual(self.post(action="aftermarket", claim=cross, status="rejected", note="Reason").status_code, 303)
+        self.assertEqual(self.post(**dict(form, notes="Edited")).status_code, 303)
+        self.assertEqual(part()["notes"], "Edited")
+        self.assertEqual(part()["note"], "Reason")
+        self.assertEqual(self.post(**dict(form, notes=" ")).status_code, 303)
+        self.assertEqual(part()["notes"], "")
+        self.assertEqual(part()["status"], "rejected")
 
     def test_article_notes(self):
         url = "/articles/ASC0002/review?category=ASC&checked=0"
@@ -245,7 +294,14 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(response.location, url + "?tab=aftermarket")
             return self.client.get(response.location, headers={"HX-Request": "true"}).get_data(as_text=True)
 
+        comparison_url = f"{url}?tab=oe&cross={cross}"
+        comparison = self.client.get(comparison_url).get_data(as_text=True)
+        self.assertIn('type="button" value="rejected" data-review="Miessler 123-45"', comparison)
+        dialog = comparison.split('class="editor review-dialog"')[1].split('</dialog>')[0]
+        self.assertIn('name="action" value="aftermarket"', dialog)
+        self.assertIn('textarea name="note"', dialog)
         rejected = review("rejected", " Wrong <part> ")
+        self.assertNotIn("Reject match</button>", self.client.get(comparison_url).get_data(as_text=True))
         self.assertIn("Wrong &lt;part&gt;", rejected)
         self.assertIn('data-status="rejected"', rejected)
         self.assertIn('aria-label="Reopen Miessler 123-45"', rejected)
@@ -375,9 +431,18 @@ class WorkspaceTests(unittest.TestCase):
             return self.client.get("/api/articles/ASC0002").json["aftermarket_cross_references"][0][0]
 
         self.assertEqual(current()["matching_oes"], ["123-4567", "7654321"])
+        self.assertEqual(self.post(action="oe", claim=ids[1], status="confirmed").status_code, 303)
+        page = self.client.get("/articles/ASC0002").get_data(as_text=True)
+        cell = page.split('<td class="oe-links">')[1].split('</td>')[0]
+        self.assertLess(cell.index("7654321"), cell.index("123-4567"))
+        self.assertEqual(cell.count('class="confirmed-oe"'), 1)
+        self.assertEqual(self.post(action="oe", claim=ids[1], status="needs_review").status_code, 303)
+        self.assertEqual(self.post(action="oe", claim=ids[0], status="confirmed").status_code, 303)
         html = self.client.get(f"/articles/ASC0002?cross={cross}").data
+        self.assertIn(b'class="confirmed-oe" title="Confirmed">123-4567</span>', html)
         self.assertNotIn(b'name="oe"', html)
         self.assertIn(b'Approve match</button>', html)
+        self.assertIn(b'Reject match</button>', html)
         self.assertIn(b'123-4567', html)
         def utility_rows():
             page = self.client.get(f"/articles/ASC0002?cross={cross}").get_data(as_text=True)
@@ -467,6 +532,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual({s["article"] for s in oes()["2222222"]["cross_sources"]}, {"Arnott VB-1", "Miessler 123-45"})
         for tab in ("oe", "sources"):
             page = self.client.get("/articles/ASC0002?tab=" + tab).get_data(as_text=True)
+            self.assertRegex(page, r'<details class="cross-sources">\s*<summary>2 aftermarket articles</summary>\s*<small>Added from')
             self.assertIn("Arnott VB-1", page)
             self.assertIn("Added from", page)
             self.assertIn("via 1111111", page)

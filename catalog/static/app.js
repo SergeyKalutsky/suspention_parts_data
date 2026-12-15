@@ -66,9 +66,15 @@ document.addEventListener("change", event => {
 document.addEventListener("click", event => {
     const close = event.target.closest("[data-close-editor]");
     if (close) return close.closest("dialog").close();
-    if (event.target.closest("[data-open-notes]")) {
+    const notesButton = event.target.closest("[data-open-notes]");
+    if (notesButton) {
         const dialog = document.querySelector(".notes-dialog");
-        dialog.querySelector("form").reset();
+        const fields = dialog.querySelector("form").elements;
+        const {claim, label, notes} = notesButton.dataset;
+        fields.namedItem("action").value = claim ? "aftermarket_notes" : "notes";
+        fields.namedItem("claim").value = claim || "";
+        fields.namedItem("notes").value = claim ? notes : fields.namedItem("notes").defaultValue;
+        dialog.querySelector("h2").textContent = claim ? "Notes · " + label : label;
         dialog.showModal();
         return;
     }

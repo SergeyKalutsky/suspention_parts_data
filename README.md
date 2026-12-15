@@ -1,74 +1,206 @@
 # GS suspension parts catalog
 
-The Flask catalogue runs locally through Waitress and saves edits and review decisions in [data/catalog.sqlite3](data/catalog.sqlite3). Install the dependencies once, then start the app from the project directory.
+Search GS suspension parts, compare supplier references, and review original equipment (OE) numbers.
+The local app saves edits and review history in `data/catalog.sqlite3`.
+
+[Quick start](#quick-start) · [Search and review](#search-and-review) · [Assemblies](#compressor-assemblies) · [Imports](#import-data) · [Collection](#collect-supplier-data) · [Photos](#restore-and-convert-photos) · [Evidence](#record-evidence) · [Tests](#run-tests)
+
+## Quick start
+
+Use **Python 3.11 or newer**. Run all commands in PowerShell from the project root, the folder containing `catalog` and `data-collection`.
+
+### 1. Install dependencies once
 
 ```powershell
 python -m pip install -r catalog/requirements.txt
-python catalog/catalog.py serve
 ```
 
-Open [the catalogue](http://127.0.0.1:8765/). Press **/** to search by GS, supplier code, OE or aftermarket number, vehicle or chassis. Use **←** and **→** to move through filtered articles while keeping the selected tab. Expand a source to inspect its evidence. Voltage only means all active aftermarket records come from the Voltage catalogue, which can include several brands. Cross counts include unconfirmed candidates.
+This covers the Flask app, Waitress, and workbook imports. HTMX 2.0.8 and Alpine CSP 3.15.8 are bundled in `catalog/static`. No frontend build is required.
 
-Press Ctrl+C to stop the server. Use `serve --port 8766` if port 8765 is in use. HTMX 2.0.8 and Alpine CSP 3.15.8 are served from `catalog/static`. No frontend build is required. Run the web tests with `python -B -m unittest discover -s catalog -p test_web.py`.
+### 2. Check for the database
 
-## Compare and review
-
-In the Aftermarket tab, use the check mark or cross to approve or reject an active link with an optional note. Reopen a decision to review it again. Earlier notes stay in the review history. Table decisions leave OE numbers unchanged.
-
-GS technical fields, OE numbers, photos and applications start with the factory order, YOUKEY and Linyi Tianyi. Use Add or Edit in the relevant tab to save a GS value. Edits supersede the displayed observation while preserving original evidence.
-
-Open an aftermarket article number to compare the two parts. Select the OE references to bring across. The match approves the aftermarket link only. Direct supplier OE references start selected. Shared Voltage references require selection. Miessler utility numbers support matching only. The comparison keeps supplier spellings and prefers a formatted version when several spellings share a key. It ignores case and separators when checking for existing GS OEs, including rejected ones, within compatible makes. Each new OE needs its own decision in the OE tab. Existing decisions remain intact. Reopen an OE to review it again. The local app records the server account as reviewer.
-
-## Compressor assemblies
-
-Run `python catalog/assemblies.py` after imports to refresh candidate links. The [assemblies view](http://127.0.0.1:8765/assemblies) shows compressor and valve block pairs, decisions and unlinked valve blocks. Candidate evidence includes component listings, shared OE numbers and indirect references from aftermarket articles. Review factory applications and the listed variants before confirming.
-
-On either article's Assemblies tab, select only the shared numbers that identify the complete compressor. Confirming a link shows those references on the parent and routes valve searches through that parent. The source claims remain unchanged. Other numbers retain their prior treatment. Reopening the link restores the original display. Re-running discovery preserves review history.
-
-## Import source workbooks
-
-The same requirements file includes the workbook importer dependencies.
+- **Already have `data/catalog.sqlite3`?** Skip to step 3.
+- **Starting from workbooks?** Put the factory order and supplier workbooks in `data/source`. [Import the workbooks](#factory-and-supplier-workbooks) with the command below.
+- **Only have supplier captures?** You can [browse the photos on another machine](WORK-MACHINE.md). To run the app, bring over the database or the source workbooks.
 
 ```powershell
-python -m pip install -r catalog/requirements.txt
 python catalog/catalog.py seed
 ```
 
-The factory order's `Общий` sheet supplies the GS articles. Catalog rows are joined by supplier and exact code after case, width, and whitespace normalization. Imports retain the workbook, sheet, cell and revision hash. Replaying the same files deduplicates evidence. Changed source files append observations, so conflicting revisions remain available for review. Back up the database before importing a new order revision. The rubber-sleeve quotation is registered as a component source and requires an explicit mapping to a GS article before its references can be attached.
+### 3. Start the catalogue
 
-The four data tables are `tech_info`, `original_cross_reference`, `aftermarket_cross_reference`, and `application`. Cross-reference brands can be blank. Claim IDs link each row to its evidence and reviews. On an existing catalog, `python catalog/catalog.py structure` upgrades the tables in place and attaches photos from matching .xlsx workbook rows. Pictures that span rows are skipped to avoid attaching a picture to the wrong product. Legacy .xls text is included through the workbook importer. Run `python catalog/legacy_photos.py` to attach single-cell YOUKEY compressor and air spring photos with matching supplier codes and OE rows.
+```powershell
+python catalog/catalog.py serve
+```
 
-## Add evidence from Autopoisk or public sources
+Open **[http://127.0.0.1:8765/](http://127.0.0.1:8765/)**. Keep PowerShell open while using the catalogue. Press **Ctrl+C** to stop it.
 
-To load the parsed Voltage captures and local photos from `data-collection/voltage/csv`, run `python catalog/catalog.py import-voltage`. This joins by the order's Voltage code, records the capture and CSV record behind each observation, and deduplicates an unchanged import. Voltage crosses are reported candidates. Photos from cross-reference listings carry their brand and article number.
+If port 8765 is busy, use [port 8766](http://127.0.0.1:8766/) instead.
 
-Run `python catalog/catalog.py import-specialists` to import the saved Arnott and Bilstein JSON captures. Add `--dry-run` to preview the matches. The import joins existing GS OE numbers to the captured OE reference tables, checks part type and any known axle or side, and saves the aftermarket numbers as candidates with source-scoped specifications, vehicle rows, and available local photos. The source record retains the complete supplier OE reference table and identifies which references supported the GS match.
+```powershell
+python catalog/catalog.py serve --port 8766
+```
 
-Use the [AIC Germany parser](data-collection/aic/README.md) to look up AIC or OE numbers and export product specifications, references, and applications for review.
+For another database, put `--db` before the command, as in `python catalog/catalog.py --db data/copy.sqlite3 serve`.
 
-Use the [FEBI parser](data-collection/FEBI/README.md) to look up OEM numbers from a text file and save one result per number.
+## Search and review
 
-Use the [SACHS parser](data-collection/SACHS/README.md) for OEM number lookups in the ZF Aftermarket catalogue.
+| Action | How |
+| --- | --- |
+| Search | Press **/** and enter a GS or supplier code, OE or aftermarket number, vehicle, or chassis. |
+| Browse filtered articles | Press **←** or **→** to keep the current tab as you move between articles. |
+| Inspect evidence | Expand a source. In **OE Source**, follow an article link to see the factory OE behind a match. |
+| Save a GS value | Choose **Add** or **Edit** in the relevant tab. The new value replaces the displayed observation and preserves the source evidence. |
 
-For a transfer manifest, run `python catalog/import_collection.py MANIFEST.csv CONFLICT_DIRECTORY --gs-code AVB0002 --dry-run` to preview one article. Remove `--dry-run` to save candidates. Miessler imports accept both older individual pages and current per-OE results. Utility numbers support candidate matching only.
+GS technical fields, OE numbers, photos, and applications initially come from the factory order, YOUKEY, and Linyi Tianyi.
 
-### OEM queues for a collection run
+### Approve a link or compare parts
 
-Run `python catalog/catalog.py queues` to rebuild the six `oems.txt` files from all eligible GS OEs, including every alternative on articles that already have crosses. Existing eligible numbers keep their order. SACHS covers struts. Bilstein covers struts, air springs and compressors. Arnott, Miessler, AIC and FEBI cover all four part types.
+**To decide on a link only**, use **✓** or **×** in **Aftermarket**. You can add a note. These buttons leave GS OE numbers unchanged.
 
-Run `python catalog/catalog.py rematch` after copying captures to the project. This indexes local supplier records, including unlinked products, and checks all compatible GS articles. The command also uses the existing database evidence and imported Voltage listings. Repeat runs preserve decisions and avoid duplicate links. No supplier website is queried.
+**To bring over OE numbers**, follow these steps.
 
-Only active OE numbers recorded by YOUKEY, Linyi Tianyi or the factory order can establish aftermarket matches. The blue Factory badge identifies their origin even after rejection or a brand or formatting edit. A different number needs its own factory evidence. Approved aftermarket OEs and manual additions cannot create further matches on their own. Confirmed assembly routing transfers supplier references to the parent. Type, position and make restrictions still apply.
+1. Open an aftermarket article number to compare the two parts.
+2. Check the selection. Direct supplier OEs start selected. Select shared Voltage references individually. Miessler utility numbers are for matching only.
+3. Confirm the match. This approves the aftermarket link only.
+4. Review each new number separately in **OE**. Existing OE decisions stay in place.
 
-The OE Source column shows the original import and other articles listing the same number. Follow an article link to see its supporting factory OE. Shared Voltage listings and Miessler utility references are identified separately.
+Use **Reopen** to reconsider a link or OE. Earlier notes remain in history. The local app records the server account as reviewer.
 
-Former numbers appear in red. When the last supporting number goes away, the row becomes archived and drops out of active counts, search and approval. Restoring a supporting number reactivates the same claim with its review history. Direct order-code listings that never had an OE overlap retain their independent source and are labeled separately.
+The comparison keeps supplier spellings and prefers a formatted version when several spellings share a key. It checks compatible makes for existing GS OEs, including rejected numbers, ignoring case and separators.
 
-On the collection machine, install Chrome and the Python dependencies, then run the desired collectors from the project directory in PowerShell. Use PowerShell 7 for the AIC JSONL redirection.
-If you copy an individual supplier folder, include `data-collection/collection_run.py` in its parent directory.
+### Read the match evidence
+
+| Indicator | Meaning |
+| --- | --- |
+| **Factory** (blue) | The number came from the factory order, YOUKEY, or Linyi Tianyi. The badge survives rejection and edits to the brand or formatting. |
+| **Voltage only** | All active aftermarket records come from the Voltage catalogue. They can span several brands. |
+| Cross count | Includes unconfirmed candidates. |
+| Red number | A former supporting reference. |
+| Archived row | The last supporting number disappeared. The row leaves active counts, search, and approval. Restoring support reactivates the claim with its history. |
+
+Only **active factory OEs** can establish new OE-based matches. A changed number needs its own factory evidence. Manual additions and approved aftermarket OEs alone cannot generate more matches. Part type, position, and make restrictions still apply.
+
+**OE Source** shows the original import and other articles listing the number. Shared Voltage listings and Miessler utility references are marked separately. Direct order-code listings that never shared an OE keep their independent source.
+
+## Compressor assemblies
+
+After imports, refresh candidate links. Repeating discovery preserves review history.
+
+```powershell
+python catalog/assemblies.py
+```
+
+1. Open [Assemblies](http://127.0.0.1:8765/assemblies) to see compressor and valve block pairs, decisions, and unlinked valve blocks.
+2. Check factory applications and variants against component listings, shared OEs, and indirect aftermarket references.
+3. In either article’s **Assemblies** tab, select **only the shared numbers that identify the complete compressor**. Confirm the link.
+
+The selected references appear on the parent compressor. Valve searches route through that parent. Other numbers and source claims stay unchanged. Reopen the link to restore the original display.
+
+## Import data
+
+### Factory and supplier workbooks
+
+**Back up `data/catalog.sqlite3` before importing a new order revision.** The `Общий` sheet in `Сводная запрос пневма исходник.xlsx` supplies the GS articles.
+
+```powershell
+python catalog/catalog.py seed
+```
+
+- Rows match by supplier and exact code after normalizing case, character width, and whitespace.
+- Each observation records the workbook, sheet, cell, and revision hash. Unchanged files deduplicate. Changed files append observations so conflicting revisions remain available.
+- The rubber-sleeve quotation is a component source. Map it explicitly to a GS article before attaching references.
+- Workbook imports report evidence. They do not confirm replacement or fitment.
+
+Claim IDs connect evidence and reviews to `tech_info`, `original_cross_reference`, `aftermarket_cross_reference`, and `application`. Cross-reference brands may be blank.
+
+### Upgrade an existing database and attach photos
+
+```powershell
+python catalog/catalog.py structure
+```
+
+This upgrades the tables in place and attaches photos from matching `.xlsx` rows. It skips pictures spanning multiple rows.
+
+The workbook importer reads legacy `.xls` text. For single-cell YOUKEY compressor and air spring photos with matching supplier codes and OE rows, run the separate importer.
+
+```powershell
+python catalog/legacy_photos.py
+```
+
+### Match saved supplier captures
+
+After copying [collector outputs](#copy-results-back) to the catalogue machine, run the local matcher.
+
+```powershell
+python catalog/catalog.py rematch
+```
+
+It indexes saved products, including unlinked ones, and checks compatible GS articles using local captures, database evidence, and imported Voltage listings. Repeat runs preserve decisions and avoid duplicate links. No supplier website is queried.
+
+### Import Voltage
+
+```powershell
+python catalog/catalog.py import-voltage
+```
+
+This reads parsed captures and local photos from `data-collection/voltage/csv` and joins on the order’s Voltage code. Each observation retains its capture and CSV record. Unchanged imports deduplicate. Crosses are reported candidates, and listing photos keep the brand and article number.
+
+### Import only Arnott and Bilstein
+
+Preview matches first.
+
+```powershell
+python catalog/catalog.py import-specialists --dry-run
+```
+
+To save candidates, run the import without `--dry-run`.
+
+```powershell
+python catalog/catalog.py import-specialists
+```
+
+The importer compares GS OEs with saved JSON reference tables and checks part type, axle, and side where known. It retains supplier specifications, vehicle rows, available local photos, the full OE table, and the references that supported the match.
+
+### Import a transfer manifest
+
+Replace the two paths and sample GS code to preview one article. Remove `--dry-run` to save candidates.
+
+```powershell
+python catalog/import_collection.py MANIFEST.csv CONFLICT_DIRECTORY --gs-code AVB0002 --dry-run
+```
+
+Miessler imports accept older individual pages and current per-OE results.
+
+## Collect supplier data
+
+### 1. Build queues on the catalogue machine
+
+```powershell
+python catalog/catalog.py queues
+```
+
+This rebuilds six `oems.txt` files from eligible GS OEs. Existing eligible numbers keep their order. The queues include alternatives even for articles that already have crosses.
+
+| Supplier | Coverage |
+| --- | --- |
+| [SACHS](data-collection/SACHS/README.md) | Struts via ZF Aftermarket |
+| Bilstein | Struts, air springs, and compressors |
+| Arnott, Miessler, [AIC](data-collection/aic/README.md), [FEBI](data-collection/FEBI/README.md) | All four types, including valve blocks |
+
+### 2. Prepare the collection machine
+
+Install Chrome and the Python packages below. Copy the supplier scripts and queues. If copying individual supplier folders, include `data-collection/collection_run.py` in their parent directory.
 
 ```powershell
 python -m pip install selenium beautifulsoup4 requests Pillow
+```
+
+### 3. Run the suppliers you need
+
+Each line runs independently. Use **PowerShell 7** for the AIC JSONL redirect.
+
+```powershell
 python data-collection/Arnott/main.py
 python data-collection/Bilstein/main.py
 python 'data-collection/Miessler Automotive/main.py' --headless
@@ -77,63 +209,133 @@ python data-collection/SACHS/main.py
 python data-collection/aic/main.py --oems data-collection/aic/oems.txt > aic-parts.jsonl
 ```
 
-Miessler reads the `oems.txt` beside its script by default. Pass `--oems FILE` for another queue or repeat `--oem NUMBER` for individual lookups.
-
-Git excludes collection outputs. Copy the supplier folders listed below back to the catalogue machine after collection.
-
-| Supplier | Files and folders |
-| --- | --- |
-| Arnott | `pages`, `images`, and `.arnott-progress.json` |
-| AIC | `pages`, `images`, and the JSONL file if redirected |
-| Bilstein and Miessler | `results`, `pages`, and `images` |
-| FEBI and SACHS | `results`, including its article captures and photos |
-| Voltage | `pages` and the exported `csv` folder |
-
-Arnott searches unchecked OE numbers even when a saved article already references them. Voltage uses the distributor's article numbers from `data-collection/voltage/articles.txt` and reuses saved pages that match those numbers.
-
-To resume Arnott from two machines, copy the other machine's pages and images first. Older checkpoints cannot verify which articles belong to each search. Keep the other checkpoint separate and pass its path once with `--merge-progress`. The collector keeps local results and retries interrupted work before the optional priority OE.
+- **Miessler** reads the adjacent `oems.txt`. Use `--oems FILE` for another queue or repeat `--oem NUMBER` for individual lookups.
+- **Arnott** searches unchecked OEs even when saved articles already mention them.
+- **Voltage** uses distributor codes in `data-collection/voltage/articles.txt` and reuses matching pages. Collect pages first, then export CSV and photos. Add `--offline` to the parser to export links and embedded photos without network requests.
 
 ```powershell
-python data-collection/Arnott/main.py --headless --merge-progress data/weekend-2026-12-12/data-collection/arnott/.arnott-progress.json --first 4H0616013A
+python data-collection/voltage/main.py
+python data-collection/voltage/parser.py
 ```
 
-For subsequent runs, omit `--merge-progress`. If Python cannot verify the TecAlliance photo server's certificate on Windows, set `$env:SSL_CERT_FILE = python -m certifi` in the same PowerShell session before running the collector.
+### Copy results back
 
-The collectors print live counts and an estimated time remaining to stderr. Each run prints the path to its timestamped JSON report in `results/diagnostics` or the `diagnostics` folder under a custom output directory. That folder also holds `collection.log` and, for browser failures, the latest saved HTML and screenshot.
+Git excludes collection outputs. Copy these items back to their matching supplier folders. The AIC command above writes `aic-parts.jsonl` in the project root.
 
-Use the report's `results` for a second pass. Retry `failed` and `unconfirmed` entries first, along with any `interrupted` or `not_attempted` work. Inspect `review` entries for candidate matches. A `no_match` outcome means the supplier lookup completed without finding a matching product. Each run has its own report, so resumed runs preserve earlier findings.
+| Supplier | Keep |
+| --- | --- |
+| Arnott | `pages`, `images`, `.arnott-progress.json` |
+| AIC | `pages`, `images`, and any redirected JSONL file |
+| Bilstein and Miessler | `results`, `pages`, `images` |
+| FEBI and SACHS | The entire `results` folder, including article captures and photos |
+| Voltage | `pages` and the exported `csv` folder |
 
-### Restore product photos from saved captures
+[Import Voltage](#import-voltage) if collected, then [rematch saved captures](#match-saved-supplier-captures) and [refresh assemblies](#compressor-assemblies).
+
+### Check results and retry
+
+Collectors print counts, estimated time remaining, and the timestamped JSON report path. Look in `results/diagnostics` or `diagnostics` under a custom output directory. This folder also holds `collection.log` and the latest HTML and screenshot for browser failures.
+
+Each run keeps a separate report. Check its `results` entries before retrying.
+
+| Outcome | Next step |
+| --- | --- |
+| `failed`, `unconfirmed` | Retry first. |
+| `interrupted`, `not_attempted` | Resume unfinished work. |
+| `review` | Inspect the candidate matches. |
+| `no_match` | The lookup completed without finding a matching product. |
+
+### Resume Arnott across two machines
+
+1. Copy the other machine’s pages and images. Keep its checkpoint separate from the local checkpoint.
+2. Replace the example path below and pass `--merge-progress` once. The optional `--first` prioritizes an OE after interrupted work.
+3. Omit `--merge-progress` on subsequent runs. Local results are retained. Older checkpoints cannot verify which articles belong to each search.
+
+```powershell
+python data-collection/Arnott/main.py --headless --merge-progress 'other-machine/.arnott-progress.json' --first 4H0616013A
+```
+
+If Python cannot verify the TecAlliance photo server certificate on Windows, run this in the same PowerShell session before retrying the collector.
+
+```powershell
+$env:SSL_CERT_FILE = python -m certifi
+```
+
+## Restore and convert photos
+
+### Recover missing images
+
+Preview missing files for AIC, Arnott, FEBI, Miessler, and SACHS.
 
 ```powershell
 python data-collection/backfill_images.py --dry-run
+```
+
+To apply the changes, run the command without `--dry-run`.
+
+```powershell
 python data-collection/backfill_images.py
 ```
 
-The script checks AIC, Arnott, FEBI, Miessler and SACHS captures for missing files. It uses saved photo URLs and can recover embedded Miessler photos from saved HTML. It also removes AIC's placeholder URL from old article JSON and updates photo fields in saved OEM results where applicable. A capture without a photo source needs new supplier evidence before a photo can be added.
+The script uses saved URLs and embedded Miessler HTML photos. It removes AIC placeholder URLs from old article JSON and updates saved OEM photo fields where applicable. Captures without a photo source need new supplier evidence.
 
-Pass one or more supplier names to limit the run, for example `python data-collection/backfill_images.py aic febi`. For a custom capture directory, use a single supplier with `--output PATH`.
+Limit the run with supplier names, for example `python data-collection/backfill_images.py aic febi`. For a custom directory, specify one supplier and `--output PATH`.
 
-New product photo downloads use WebP at quality 82 with a maximum edge of 760 pixels. For older saved photos, run `python data-collection/compact_images.py` with the collectors stopped. It converts the photos, updates the article and OEM JSON paths, and removes the replaced image files. Pass `--output PATH` to convert a custom capture directory.
+### Convert older images to WebP
 
-Import a UTF-8 JSON Lines file with one observation per line:
+New downloads use WebP at quality 82 with a maximum edge of 760 pixels.
+
+**Stop the collectors first.** Conversion updates article and OEM JSON paths and **deletes the replaced image files**. Use `--output PATH` for a custom capture directory.
 
 ```powershell
-python catalog/catalog.py import-evidence observations.jsonl
+python data-collection/compact_images.py
 ```
 
-An illustrative OE observation:
+## Record evidence
+
+### Import observations from Autopoisk or public sources
+
+Use the [visual parser](tecdoc-pilot/README.md) to collect TecDoc pages in Autopoisk. Map the results to GS articles and claim fields before import.
+
+Save **one observation per line** in a UTF-8 file named `observations.jsonl`. Replace the sample values with actual evidence.
 
 ```json
 {"gs_code":"SHS2003","kind":"oe","label":"Audi","value":"4F0616039S","relationship":"unspecified","source":{"origin":"Autopoisk OE catalog","location":"path/to/capture.jpeg"},"locator":"Diagram position and row","qualifiers":{"axle":"front","side":"left"}}
 ```
 
-Populate the example fields with actual evidence. Use `label` for the original or aftermarket brand when known. Other kinds are `identifier`, `oe_text` (an OE field requiring parsing), `application`, and `technical`. Use `qualifiers` for restrictions such as chassis, production dates, suspension option, axle, and side. Preserve the observed text or structured row in optional `raw`. Source location can be a local capture, workbook path, or public URL. Use `locator` for the relevant tab, diagram position, row, or cell.
+| Field | What to record |
+| --- | --- |
+| `kind` | `oe`, `aftermarket`, `identifier`, `application`, `technical`, or `oe_text` for an OE field that still needs parsing |
+| `label` | Original or aftermarket brand when known for a cross-reference |
+| `source.location` | Local capture, workbook path, or public URL |
+| `locator` | Tab, diagram position, row, or cell |
+| `qualifiers` | Restrictions such as chassis, production dates, suspension option, axle, or side |
+| `raw` | Optional original text or structured row |
 
-Use the [visual parser](tecdoc-pilot/README.md) to collect TecDoc pages in Autopoisk. Map its output to GS article and claim fields before import. For OE verification, use a manufacturer catalog diagram or VIN-specific lookup from Autopoisk. Attach that evidence to a claim with an explicit relationship such as `direct_replacement`, `fits_assembly`, or `search_alias`. Record the result using the claim ID shown in the web view:
+```powershell
+python catalog/catalog.py import-evidence observations.jsonl
+```
+
+### Review a claim
+
+For OE verification, check a manufacturer catalogue diagram or VIN-specific lookup in Autopoisk. Record the reviewed number and an explicit relationship such as `direct_replacement`, `fits_assembly`, or `search_alias`. The sample above uses `unspecified` and cannot be confirmed as written.
+
+Replace `123` with the claim ID shown in the app. Supply your name and what you checked. SQLite retains every decision, including `confirmed`, `needs_review`, and `rejected`.
 
 ```powershell
 python catalog/catalog.py review 123 confirmed --reviewer "Reviewer name" --note "Record the evidence and exact applicability checked"
 ```
 
-The number 123 is an example. Other review decisions are `needs_review` and `rejected`. Each decision is recorded in SQLite history. Workbook imports start as reported evidence and make no replacement or fitment confirmations.
+## Run tests
+
+Run all catalogue tests, including collection and web tests.
+
+```powershell
+python -B -m unittest discover -s catalog
+```
+
+For the web tests alone, use the filename filter.
+
+```powershell
+python -B -m unittest discover -s catalog -p test_web.py
+```

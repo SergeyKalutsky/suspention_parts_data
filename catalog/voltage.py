@@ -2,7 +2,7 @@ from collections import Counter
 import csv
 import hashlib
 import mimetypes
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from catalog import ROOT, add_claim, add_source, normalize
 from photos import ALLOWED_IMAGES
@@ -20,6 +20,30 @@ OE_BRANDS = {
 def read_rows(name):
     with (CSV_DIR / f"{name}.csv").open(encoding="utf-8-sig", newline="") as stream:
         yield from enumerate(csv.DictReader(stream), start=2)
+
+
+def audited_pages():
+    # The append-only exports can retain an earlier capture's filename.
+    pages = {}
+    for _, row in read_rows("capture_audit"):
+        if row["status"] == "match":
+            pages[normalize(row["voltage_article"])] = row
+    return pages
+
+
+def listing_source(db, row, pages, sources):
+    article = normalize(row["voltage_article"] or row.get("filename_article", ""))
+    page = pages.get(article, row)
+    filename = PureWindowsPath(page["source_file"])
+    if not article or normalize(filename.stem) != article:
+        raise ValueError(f"Unverified Voltage page for {article}: {filename}")
+    row.update(source_file=page["source_file"], source_url=page["source_url"])
+    capture = VOLTAGE / "pages" / filename.name
+    location = capture.relative_to(ROOT).as_posix() if capture.is_file() else row["source_url"]
+    if location not in sources:
+        revision = hashlib.sha256(capture.read_bytes()).hexdigest() if capture.is_file() else ""
+        sources[location] = add_source(db, "Voltage catalog", location, revision)
+    return sources[location]
 
 
 def present_fields(row, *fields):
@@ -67,6 +91,7 @@ def import_voltage(db):
     stats = Counter()
     skipped = set()
     sources = {}
+    pages = audited_pages()
     article_map = {}
     for row in db.execute(
         "SELECT gs_code, value FROM catalog_claim WHERE kind = 'identifier' AND label = 'Вольтаж (order field)'"
@@ -87,12 +112,7 @@ def import_voltage(db):
                     skipped.add(article)
                     continue
                 locator = f"{name}.csv record {record_number}"
-                capture = VOLTAGE / "pages" / Path(row["source_file"]).name
-                location = capture.relative_to(ROOT).as_posix() if capture.is_file() else row["source_url"]
-                if location not in sources:
-                    revision = hashlib.sha256(capture.read_bytes()).hexdigest() if capture.is_file() else ""
-                    sources[location] = add_source(db, "Voltage catalog", location, revision)
-                source_id = sources[location]
+                source_id = listing_source(db, row, pages, sources)
                 if name == "images":
                     path = (CSV_DIR / row["local_path"]).resolve()
                     mime = mimetypes.guess_type(path)[0]

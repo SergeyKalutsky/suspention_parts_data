@@ -118,6 +118,8 @@ body:has(.htmx-request) .top {box-shadow:inset 0 -3px #74e0cc}
 .cross-sources {margin:4px 0}
 .cross-sources > div {display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px}
 .cross-sources > small {font-weight:600}
+/* Keep browser Find from opening collapsed source and evidence panels. */
+td details:not([open]) > :not(summary) {display:none}
 .compare-head {display:flex;align-items:center;gap:20px;padding:12px 22px;background:#eff5f8}
 .compare-head a {color:var(--accent);font-weight:600}
 .compare {display:grid;grid-template-columns: minmax(0, 42%) minmax(0, 58%);min-height:0;flex:1}
@@ -183,8 +185,8 @@ brand-picker:has(input:read-only) #brand-help {display:none}
 .review svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .review button[value=confirmed] {color:#147347;border-color:#a1cfb5}
 .review button[value=confirmed]:hover {background:#dcf6e6}
-.review button[value=rejected] {color:#ad302e;border-color:#edb8b8}
-.review button[value=rejected]:hover {background:#ffe5e5}
+:is(.review,.match-form) button[value=rejected] {color:#ad302e;border-color:#edb8b8}
+:is(.review,.match-form) button[value=rejected]:hover {background:#ffe5e5}
 dialog.review-dialog {width:min(94vw,420px)}
 .review-dialog[data-status=rejected] .primary {background:#af302f;border-color:#af302f}
 @media(max-width:600px){#oe table {min-width:540px}}
@@ -219,6 +221,7 @@ dialog.review-dialog {width:min(94vw,420px)}
 #aftermarket th:first-child {width:17%}
 #aftermarket th:nth-child(3) {width:27%}
 .oe-links > span {display:inline-block;margin:1px 5px 2px 0;font:13px Consolas,monospace}
+.oe-links > span.confirmed-oe,.confirmed-oe {color:#13733e;font-weight:700}
 .factory-badge {display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;background:#dcecff;color:#154986;border:1px solid #aacbf0;font:600 11px/1.35 system-ui;vertical-align:middle}
 .factory-badge svg {width:13px;height:13px;fill:currentColor}
 #aftermarket tr[data-status=archived] td {background:#fff1f1;color:#922e26}

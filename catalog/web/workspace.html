@@ -2,22 +2,35 @@
 {% macro factory_badge(names) %}
   {% if names %}<span class="factory-badge" title="{{ names|join(', ') }}"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 14V2h3v6l5-3v3l6-3v9H1Zm3-3v1h1v-1Zm4 0v1h1v-1Zm4 0v1h1v-1Z" fill-rule="evenodd"/></svg>Factory</span>{% endif %}
 {% endmacro %}
-{% macro cross_sources(c) %}
-  {% for ref in c.added_from %}
-    <small>Added from {{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}</small>
-  {% endfor %}
-  {% if c.cross_sources %}
-    <details class="cross-sources" {% if not c.suppliers %}open{% endif %}>
-      <summary>{{ c.cross_sources|length }} aftermarket article{{ 's' if c.cross_sources|length != 1 }}</summary>
-      {% for group in c.cross_sources|groupby('basis') %}
-        <small>{{ group.grouper }}</small>
-        {% for ref in group.list %}
-          <div>{{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}
-            {% if not c.suppliers and ref.matching_oes %}<small>via {{ ref.matching_oes|join(', ') }}</small>{% endif %}
-          </div>
+{% macro aftermarket_notes(c, label) %}
+  <button type="button" class="notes-preview" data-open-notes data-claim="{{ c.id }}"
+          data-label="{{ label }}" data-notes="{{ c.notes }}" aria-haspopup="dialog"
+          aria-label="Notes for {{ label }}">{{ 'Edit notes' if c.notes else '+ Add notes' }}</button>
+  {% if c.notes %}<small class="oe-note">{{ c.notes }}</small>{% endif %}
+{% endmacro %}
+{% macro cross_sources(claims) %}
+  {% set claims = claims|selectattr('cross_sources','defined')|list %}
+  {% set count = aftermarket_count(claims) %}
+  {% if count %}
+    <details class="cross-sources">
+      <summary>{{ count }} aftermarket article{{ 's' if count != 1 }}</summary>
+      {% for c in claims %}
+        {% for ref in c.added_from %}
+          <small>Added from {{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}</small>
+        {% endfor %}
+        {% for group in c.cross_sources|groupby('basis') %}
+          <small>{{ group.grouper }}</small>
+          {% for ref in group.list %}
+            <div>{{ jump(link(code,'aftermarket',ref.cross_id),ref.article,'reference') }}
+              {% if not c.suppliers and ref.matching_oes %}<small>via {{ ref.matching_oes|join(', ') }}</small>{% endif %}
+            </div>
+          {% endfor %}
         {% endfor %}
       {% endfor %}
+      {% if caller is defined %}{{ caller() }}{% endif %}
     </details>
+  {% elif caller is defined %}
+    {{ caller() }}
   {% endif %}
 {% endmacro %}
 {% set rows = data.articles %}
@@ -58,7 +71,7 @@
         <button type="submit" name="checked" value="{{ 0 if article.checked else 1 }}"
                 role="checkbox" aria-checked="{{ article.checked|lower }}">Checked</button>
       </form>
-      <button type="button" class="notes-preview" data-open-notes aria-haspopup="dialog">
+      <button type="button" class="notes-preview" data-open-notes data-label="Article notes · {{ code }}" aria-haspopup="dialog">
         {% if article.notes %}<b>Notes</b> · {{ article.notes|truncate(120) }}{% else %}+ Add notes{% endif %}
       </button>
       {% for pair in article.assemblies if pair.status=='confirmed' %}
@@ -78,6 +91,7 @@
   <dialog class="editor notes-dialog" aria-labelledby="notes-title">
     <form action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
       <input type="hidden" name="action" value="notes">
+      <input type="hidden" name="claim" value="">
       <input type="hidden" name="tab" value="{{ tab }}">
       {% if product %}<input type="hidden" name="cross" value="{{ request.args.get('cross') }}">{% endif %}
       <div class="editor-bar"><h2 id="notes-title">Article notes · {{ code }}</h2>
@@ -132,13 +146,14 @@
     {% if tab=='sources' %}
       {% for c,e in sections.sources %}
       <tr><td>{{ e.origin }}</td><td>#{{ c.id }} · {{ c.field or c.brand }} {{ c.value or c.number }} {{ factory_badge(c.suppliers) }}</td><td>{{ e.locator }}
-        {% if loop.changed(c.id) %}{{ cross_sources(c) }}{% endif %}
-        <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details></td></tr>
+        {% if loop.changed(c.id) %}{{ cross_sources([c]) }}{% endif %}
+        <details><summary>Raw evidence</summary><span>{{ e.location }}</span><pre>{{ e.raw|tojson(indent=2) }}</pre></details></td></tr>
       {% endfor %}
     {% else %}
       {% for row in sections[tab] %}
       <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
         <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
+            {{ aftermarket_notes(row.claims[0], row.label ~ ' ' ~ row.value) }}
           {% else %}<strong>{{ row.value }}</strong>{% endif %}
         {% for c in row.claims %}
           {% if c.kind=='oe' %}{{ factory_badge(c.suppliers) }}{% endif %}
@@ -158,7 +173,7 @@
         {% endfor %}</td>
         {% if tab=='aftermarket' %}
         <td class="oe-links">
-          {% for n in row.matching_oes %}<span title="OE reported by {{ row.match_sources[n]|join(', ') }}">{{ n }}</span>{% endfor %}
+          {% for n, confirmed in ordered_matches(row.matching_oes, sections.confirmed_oes) %}<span{% if confirmed %} class="confirmed-oe"{% endif %} title="{% if confirmed %}Confirmed · {% endif %}OE reported by {{ row.match_sources[n]|join(', ') }}">{{ n }}</span>{% endfor %}
           {% if row.former_oes %}<small class="former">Former OEs · {{ row.former_oes|join(', ') }}</small>
           {% elif not row.matching_oes and not row.archived %}<small>Direct listing · no OE overlap</small>{% endif %}
         </td>
@@ -170,11 +185,13 @@
           {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}{% endif %}</td>
         <td>{% for c in row.claims %}
           {% if c.suppliers %}<strong>{{ c.suppliers|join(', ') }}</strong>{% endif %}
-          {{ cross_sources(c) }}
-        {% endfor %}<details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
+        {% endfor %}
+        {% call cross_sources(row.claims) %}
+        <details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
           {% for c in row.claims %}{% for e in c.evidence %}<small>#{{ c.id }} · {{ e.origin }} · {{ e.locator }}</small>
-          <details><summary>Raw evidence</summary>{{ e.location }}<pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
-        </details></td>
+          <details><summary>Raw evidence</summary><span>{{ e.location }}</span><pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
+        </details>
+        {% endcall %}</td>
         {% if tab in ['oe','aftermarket'] %}
         <td>{% for c in row.claims if c.kind==tab and not c.archived %}
           {% set target = (row.label ~ ' ' if tab=='aftermarket' else '') ~ c.number %}
@@ -200,10 +217,14 @@
       {% endfor %}
     {% endif %}
     </tbody></table>
-    {% if tab in ['oe','aftermarket'] %}
+    <p id="none" {% if sections[tab] %}hidden{% endif %}>No matching records.</p>
+  {% endif %}
+  </section>
+  {% endif %}
+  {% if product or tab in ['oe','aftermarket'] %}
     <dialog class="editor review-dialog" aria-labelledby="review-heading">
       <form method="post" action="{{ update_url }}" hx-post="{{ update_url }}" hx-target="#work">
-        <input type="hidden" name="action" value="{{ tab }}">
+        <input type="hidden" name="action" value="{{ 'aftermarket' if product else tab }}">
         <input type="hidden" name="claim"><input type="hidden" name="status">
         <div class="editor-bar"><h2 id="review-heading"></h2>
           <button type="button" data-close-editor aria-label="Close">×</button>
@@ -212,10 +233,6 @@
         <div class="editor-actions"><button type="button" data-close-editor>Cancel</button><button class="primary" type="submit"></button></div>
       </form>
     </dialog>
-    {% endif %}
-    <p id="none" {% if sections[tab] %}hidden{% endif %}>No matching records.</p>
-  {% endif %}
-  </section>
   {% endif %}
   <dialog x-ref="viewer" @keydown.left="previous" @keydown.right="next">
     <div class="bar"><button @click="previous">←</button><span x-text="caption"></span><button @click="next">→</button><button @click="closePhoto">Close</button></div>

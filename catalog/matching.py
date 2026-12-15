@@ -91,11 +91,11 @@ def queues(db):
 def offers(db):
     # Use original listing OEs even when the order-code mapping belongs to another GS.
     voltage = defaultdict(lambda: defaultdict(list))
-    for sid, brand, number in db.execute("""
-        SELECT DISTINCT e.source_id,x.brand,x.number FROM original_cross_reference x
+    for sid, listing, brand, number in db.execute("""
+        SELECT DISTINCT e.source_id,json_extract(e.raw,'$.voltage_article'),x.brand,x.number FROM original_cross_reference x
         JOIN evidence e ON e.claim_id=x.claim_id JOIN source s ON s.id=e.source_id
         WHERE s.origin='Voltage catalog'"""):
-        voltage[sid][brand].append(number)
+        voltage[sid, listing][brand].append(number)
     for cid, code, brand, number, sid, origin, raw in db.execute("""
         SELECT c.id,c.gs_code,x.brand,x.number,e.source_id,s.origin,e.raw FROM claim c
         JOIN aftermarket_cross_reference x ON c.id=x.claim_id
@@ -106,7 +106,7 @@ def offers(db):
         if origin == "Voltage catalog":
             if data.get("voltage_listing"):
                 continue
-            data = {"oe_numbers": voltage[sid], "voltage_listing": True}
+            data = {"oe_numbers": voltage[sid, data.get("voltage_article")], "voltage_listing": True}
         if data.get("oe_numbers") or data.get("utility_numbers") or data.get("matched_oe"):
             yield brand, number, code[:3], data.get("fitting_position", ""), sid, data, None, (cid, code)
     for signature, sid, brand, number, prefix, position, refs in db.execute("""

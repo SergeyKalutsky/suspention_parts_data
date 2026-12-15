@@ -175,6 +175,13 @@ def article_detail(db, gs_code):
     )]
     for name in ("original_cross_references", "aftermarket_cross_references"):
         tables[name] = cross_groups(tables[name])
+    cross_notes = dict(db.execute("""SELECT n.claim_id, n.notes FROM aftermarket_notes n
+                                     JOIN claim c ON c.id=n.claim_id WHERE c.gs_code=?""", (gs_code,)))
+    for group in tables["aftermarket_cross_references"]:
+        # Keep the note on the oldest claim regardless of the row's display order.
+        notes = cross_notes.get(min(c["id"] for c in group), "")
+        for claim in group:
+            claim["notes"] = notes
     checked = db.execute("SELECT 1 FROM checked_article WHERE gs_code=?", (gs_code,)).fetchone()
     notes = db.execute("SELECT notes FROM article_notes WHERE gs_code=?", (gs_code,)).fetchone()
     return dict(article, **tables, photos=photos, checked=bool(checked), notes=notes[0] if notes else "")
@@ -195,9 +202,22 @@ GAPS = {
 }
 
 
+def aftermarket_count(claims):
+    return len({ref["article"].lower() for claim in claims
+                for field in ("added_from", "cross_sources") for ref in claim.get(field, ())})
+
+
+def ordered_matches(numbers, confirmed):
+    matches = [(n, compact(n) in confirmed) for n in numbers]
+    return sorted(matches, key=lambda match: (not match[1], match[0]))
+
+
 def article_view(article):
     sources = []
-    tabs = {}
+    tabs = {"confirmed_oes": {
+        compact(c["number"]) for group in article["original_cross_references"]
+        for c in group if c["status"] == "confirmed"
+    }}
     for key, name in (("aftermarket", "aftermarket_cross_references"), ("oe", "original_cross_references"),
                       ("tech", "tech_info"), ("fitment", "applications")):
         rows = []
@@ -227,7 +247,13 @@ def article_view(article):
                 row["status"] = next(iter(statuses)) if len(statuses) == 1 else "mixed"
             rows.sort(key=lambda r: (r["archived"], r["status"] == "rejected", r["label"].casefold(), r["value"]))
         if key == "oe":
-            rows.sort(key=lambda r: (r["claims"][0]["status"] == "rejected", -len(r["origins"])))
+            status_order = {"confirmed": 0, "rejected": 2}
+            rows.sort(key=lambda r: (
+                status_order.get(r["claims"][0]["status"], 1),
+                not any(c.get("suppliers") for c in r["claims"] if c["kind"] == "oe"),
+                -aftermarket_count(r["claims"]),
+                -len(r["origins"]),
+            ))
         tabs[key] = rows
     tabs["photos"] = article["photos"]
     tabs["assemblies"] = article["assemblies"]
@@ -237,6 +263,8 @@ def article_view(article):
 
 def create_app(db_path=DATABASE):
     app = Flask(__name__, template_folder="web")
+    app.add_template_global(aftermarket_count)
+    app.add_template_global(ordered_matches)
     app.config.update(TRUSTED_HOSTS=["127.0.0.1", "localhost"], MAX_CONTENT_LENGTH=262144)
     db_path = Path(db_path).resolve()
     with closing(connect(db_path)) as conn, conn:
@@ -246,6 +274,10 @@ def create_app(db_path=DATABASE):
         )""")
         conn.execute("""CREATE TABLE IF NOT EXISTS article_notes (
             gs_code TEXT PRIMARY KEY REFERENCES article(code) ON DELETE CASCADE,
+            notes TEXT NOT NULL
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS aftermarket_notes (
+            claim_id INTEGER PRIMARY KEY REFERENCES claim(id) ON DELETE CASCADE,
             notes TEXT NOT NULL
         )""")
 
@@ -324,12 +356,23 @@ def create_app(db_path=DATABASE):
             full = detail(code)
             product = comparison(full, claim_id) if action == "match" else None
             article = gs_only(conn, full)
-            if action == "notes":
+            if action in {"notes", "aftermarket_notes"}:
                 notes = request.form.get("notes")
                 if notes is None or len(notes) > 16000:
                     abort(400)
                 notes = notes.strip()
-                if notes:
+                if action == "aftermarket_notes":
+                    group = next((g for g in article["aftermarket_cross_references"]
+                                  if any(c["id"] == claim_id for c in g)), None)
+                    if not group:
+                        abort(400)
+                    owner = min(c["id"] for c in group)
+                    if notes:
+                        conn.execute("""INSERT INTO aftermarket_notes (claim_id, notes) VALUES (?, ?)
+                                        ON CONFLICT(claim_id) DO UPDATE SET notes=excluded.notes""", (owner, notes))
+                    else:
+                        conn.execute("DELETE FROM aftermarket_notes WHERE claim_id=?", (owner,))
+                elif notes:
                     conn.execute("""INSERT INTO article_notes (gs_code, notes) VALUES (?, ?)
                                     ON CONFLICT(gs_code) DO UPDATE SET notes=excluded.notes""", (code, notes))
                 else:
