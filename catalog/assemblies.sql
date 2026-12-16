@@ -1,9 +1,11 @@
 CREATE TABLE IF NOT EXISTS assembly_pair (
-    parent TEXT NOT NULL REFERENCES article(code) CHECK(substr(parent,1,3)='ASC'),
-    child TEXT NOT NULL REFERENCES article(code) CHECK(substr(child,1,3)='AVB'),
+    parent TEXT NOT NULL REFERENCES article(code),
+    child TEXT NOT NULL REFERENCES article(code),
     facts TEXT NOT NULL CHECK(json_valid(facts)),
     active INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY(parent,child)
+    PRIMARY KEY(parent,child),
+    CHECK((substr(parent,1,3)='ASC' AND substr(child,1,3)='AVB')
+       OR (substr(parent,1,3)='SHS' AND substr(child,1,3)='SHA'))
 );
 CREATE TABLE IF NOT EXISTS assembly_review (
     id INTEGER PRIMARY KEY,

@@ -9,6 +9,36 @@ from import_collection import TYPES, captures, prepare, utility_matches
 
 
 class CollectionTests(unittest.TestCase):
+    def test_only_0904_quotation_excludes_oe_numbers(self):
+        from contextlib import closing, nullcontext
+        from unittest.mock import patch
+        from catalog import CATALOGS, add_source, connect, import_supplier, initialize_schema
+        from workflow import supplier_sources
+        with closing(connect(":memory:")) as db:
+            initialize_schema(db)
+            db.execute("INSERT INTO article VALUES ('SHA2001','Air springs',1)")
+            codes = {"SHA2001": {"YOUKEY":"X", "Linyi Tianyi":"Z"}}
+            examples = [
+                ("repair kits", "GS repair kits Quotation 0904.XLSX", ["X", "111111/222222", "Model"]),
+                ("Linyi Tianyi", "Linyi Tianyi.xlsx",
+                 [None, "Air Spring"] + [None]*5 + ["Z", "Front repair kit", "333333"]),
+                ("Air Spring1", "YOUKEY Air Spring1.xls", [None, "X", "111111"]),
+                ("repair kits", "Other repair kits.xlsx", ["X", "444444", "Model"]),
+            ]
+            for marker, filename, row in examples:
+                spec = next(item for item in CATALOGS if item[0] == marker)
+                sid = add_source(db, spec[1], filename)
+                with patch("catalog.workbook_source", return_value=sid), patch(
+                    "catalog.workbook_rows", return_value=nullcontext(("Sheet", [row]))
+                ):
+                    for _ in range(2):
+                        import_supplier(db, Path(filename), spec, codes)
+            sources = supplier_sources(db)
+            self.assertEqual(set(sources), {("SHA2001", n) for n in ("111111", "333333", "444444")})
+            self.assertEqual(len(sources["SHA2001", "111111"]), 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM repair_kit_cell").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM original_cross_reference").fetchone()[0], 3)
+
     def test_arnott_valve_headers(self):
         for header in ("Arnott", "Arnott Original OES-Product"):
             item = {"description": header + "\nValve, compressed air system\nFound via OE number (4F0616013)"}

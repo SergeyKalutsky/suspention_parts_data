@@ -14,10 +14,11 @@ import oe_brands
 FACTORY = ("Factory order", "YOUKEY", "Linyi Tianyi")
 MANUAL = "GS edit"
 MATCHED = "Matched aftermarket"
-GS_ORIGINS = (*FACTORY, MANUAL, MATCHED)
-GS_IDS = """
+REVIEWED = "Reviewed catalogue"
+GS_ORIGINS = (*FACTORY, MANUAL, MATCHED, REVIEWED)
+GS_IDS = f"""
     SELECT claim_id FROM evidence WHERE source_id IN
-        (SELECT id FROM source WHERE origin IN (?,?,?,?,?))
+        (SELECT id FROM source WHERE origin IN ({','.join('?' for _ in GS_ORIGINS)}))
     EXCEPT SELECT json_extract(raw,'$.replaces') FROM evidence
     WHERE source_id IN (SELECT id FROM source WHERE origin='GS edit')
       AND json_extract(raw,'$.replaces') IS NOT NULL
@@ -102,7 +103,7 @@ def gs_only(db, article, *, ids=None, removed=None, show_linked=False):
             if not previous or previous["search_key"] != c["search_key"] or previous["id"] >= prior["id"]:
                 break
             prior = previous
-            c["evidence"].extend(e for e in prior["evidence"] if e["origin"] == MATCHED)
+            c["evidence"].extend(e for e in prior["evidence"] if e["origin"] in (MATCHED, REVIEWED))
         if c["kind"] == "oe":
             c["from_aftermarket"] = bool(prior["qualifiers"].get("gs_proposal"))
             c["evidence"] = [e for e in c["evidence"]
@@ -261,11 +262,11 @@ def save_field(db, article, form):
         raise BadRequest("Enter a field and value.")
     claims = gs_claims(article)
     old_id = form.get("old", type=int)
-    if kind == "oe" and label != claims.get(old_id, {}).get("brand"):
+    old = claims.get(old_id, {})
+    if kind == "oe" and label != old.get("brand"):
         label = oe_brands.register(db, label)
     raw = dict(label=label, value=value, editor=getuser())
     if old_id:
-        old = claims.get(old_id)
         if not old or old["kind"] != kind:
             raise Conflict("This field has changed. Reload the article.")
         if old.get("field", old.get("brand")) == label and old.get("value", old.get("number")) == value:
@@ -274,13 +275,13 @@ def save_field(db, article, form):
             return
         raw.update(replaces=old_id, previous=old.get("value", old.get("number")))
     if kind == "oe":
-        if any(compact(n) in {compact(value), claims.get(old_id, {}).get("search_key")}
+        if any(compact(n) in {compact(value), old.get("search_key")}
                for a in article["assemblies"] for n in a["numbers"]):
             raise Conflict("Change assembly routing on the Assemblies tab first.")
         if not compact(value) or len(value) > 100 or any(s in value for s in ",;\n"):
             raise BadRequest("Enter one OE number.")
         key = compact(value)
-        branding = bool(label) and claims.get(old_id, {}).get("search_key") == key
+        branding = bool(label) and old.get("search_key") == key
         for c in claims.values():
             if c["kind"] != "oe" or c["id"] == old_id or c["search_key"] != key:
                 continue
@@ -296,9 +297,18 @@ def save_field(db, article, form):
     claim_id = add_claim(db, article["code"], kind, value, label=label, source_id=source,
                          locator="GS editor", raw=raw, qualifiers={"gs_edit": uuid4().hex})
     if kind == "oe":
-        decision(db, claim_id, "needs_review", "Manual OE entry")
+        # Adding a make to the same OE keeps the original decision and its attribution.
+        keep_review = branding and compatible_make(label, old["brand"])
+        if keep_review:
+            db.execute("""INSERT INTO review(claim_id, status, reviewer, note, reviewed_at)
+                          SELECT ?, status, reviewer, note, reviewed_at FROM review
+                          WHERE claim_id = ? ORDER BY id DESC LIMIT 1""", (claim_id, old_id))
+        else:
+            decision(db, claim_id, "needs_review", "Manual OE entry")
         if "oe_designation" in form:
             save_annotation(db, claim_id, form)
+        elif keep_review and old.get("annotation"):
+            save_annotation(db, claim_id, old["annotation"])
 
 
 def compatible_make(a, b):
@@ -382,7 +392,7 @@ def match(db, article, product, selected, removed=()):
 def review_cross(db, article, kind, claim_id, status, note=""):
     groups = article["aftermarket_cross_references" if kind == "aftermarket" else "original_cross_references"]
     claim = next((c for group in groups for c in group if c["id"] == claim_id), None)
-    if claim and kind == claim["kind"] == "oe" and article["code"].startswith("AVB"):
+    if claim and kind == claim["kind"] == "oe" and article["code"].startswith(assemblies.COMPONENT_PREFIXES):
         annotation = claim.get("annotation", {})
         if status in {"assembly", "confirmed", "needs_review"}:
             scope = {"assembly":"fits_assembly", "confirmed":"direct_replacement",

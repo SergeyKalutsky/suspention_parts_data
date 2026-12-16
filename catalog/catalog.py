@@ -231,8 +231,26 @@ def field_value(row, index):
     return row[index] if index < len(row) else None
 
 
+def is_kit_quotation(path):
+    # This quotation excludes the spring itself. Linyi's "repair kit" rows
+    # describe the replacement air spring and supply valid OE references.
+    return normalize(path.stem) == "gs repair kits quotation 0904"
+
+
+def keep_kit_cell(db, gs_code, source_id, locator, raw):
+    # Keep the original cell for audit without creating searchable part numbers.
+    db.execute("""CREATE TABLE IF NOT EXISTS repair_kit_cell (
+        gs_code TEXT NOT NULL REFERENCES article(code),
+        source_id INTEGER NOT NULL REFERENCES source(id),
+        locator TEXT NOT NULL, raw TEXT NOT NULL,
+        PRIMARY KEY(gs_code, source_id, locator, raw))""")
+    db.execute("INSERT OR IGNORE INTO repair_kit_cell VALUES (?,?,?,?)",
+               (gs_code, source_id, locator, encode(raw)))
+
+
 def import_supplier(db, path, specification, supplier_codes):
     marker, supplier, prefix, code_column, fields = specification
+    kit_only = is_kit_quotation(path)
     source_id = workbook_source(db, path, supplier)
     lookup = {}
     for gs_code, codes in supplier_codes.items():
@@ -245,16 +263,18 @@ def import_supplier(db, path, specification, supplier_codes):
             for gs_code in lookup.get(normalize(supplier_code), []):
                 matches.add(gs_code)
                 qualifiers = {"supplier_code": supplier_code}
-                if marker == "repair kits":
+                if kit_only:
                     qualifiers["scope"] = "Repair kit quotation"
                 for column, (kind, label) in fields.items():
                     raw = field_value(row, column)
                     locator = f"{sheet}!{chr(65 + column)}{row_number}"
-                    if kind == "oe":
+                    if kind == "oe" and kit_only:
+                        if tidy(raw):
+                            keep_kit_cell(db, gs_code, source_id, locator, raw)
+                    elif kind == "oe":
                         for claim_kind, value in oe_values(raw):
                             add_claim(db, gs_code, claim_kind, value, label=label, source_id=source_id,
-                                      relationship="unspecified", locator=locator, raw=raw,
-                                      qualifiers={"scope": qualifiers["scope"]} if "scope" in qualifiers else None)
+                                      relationship="unspecified", locator=locator, raw=raw)
                     else:
                         add_claim(db, gs_code, kind, raw, label=label, source_id=source_id,
                                   locator=locator, raw=raw, qualifiers=qualifiers)

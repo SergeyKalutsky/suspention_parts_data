@@ -87,13 +87,15 @@ Selectable OEs preview the GS brand family and uppercase number without separato
 | Red number | A former supporting reference. |
 | Archived row | The last supporting number disappeared. The row leaves active counts, search, and approval. Restoring support reactivates the claim with its history. |
 
-Direct OE matching requires active factory evidence. A valve block can also match through a classified assembly OE or a confirmed compressor link. Part type, position, and make restrictions still apply.
+Direct OE matching requires active factory evidence. A valve block or air spring can also match through a classified assembly OE or a confirmed parent link. Part type, position, and make restrictions still apply.
+
+Only `GS repair kits Quotation 0904.XLSX` excludes the air spring itself. Its OE cells are stored in `repair_kit_cell` for audit only. In Linyi Tianyi's air spring catalogue, “repair kit” describes the replacement spring itself, so its OE numbers remain eligible. A direct Voltage order-code link survives loss of its last OE overlap.
 
 **OE Source** shows the original import and other articles listing the number. Shared Voltage listings and Miessler utility references are marked separately. Direct order-code listings that never shared an OE keep their independent source.
 
 ## Compressor assemblies
 
-On a valve block, open **OE numbers**. Use **Assembly** for a number identifying the complete air supply unit, **✓** for a direct valve OE, or **×** for an invalid reference. Leave uncertain numbers pending. Review aftermarket parts independently.
+On a valve block or air spring, open **OE numbers**. Use **Assembly** for a number identifying the complete assembly, **✓** for a direct component OE, or **×** for an invalid reference. Leave uncertain numbers pending. Review aftermarket parts independently. For air springs, **Manage links** shows candidate struts sharing an assembly number. Select only numbers with a clear parent and keep unresolved references in **Unlinked**.
 
 The **OE numbers** tab has three tables for valve blocks. **Direct** includes unclassified numbers for review. **Assembly** shows references linked to a parent. **Unlinked** holds assembly references without a parent, including pending reviews. In that table, **✓** approves the assembly classification and **Direct** approves the number as a direct replacement. Follow a suggested parent to review the relationship or use **Manage link** to change an existing selection.
 

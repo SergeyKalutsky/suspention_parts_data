@@ -297,7 +297,7 @@ def article_view(article):
             for row in rows:
                 c = row["claims"][0]
                 row["parent"] = linked.get(c.get("search_key"))
-                if (article.get("code","").startswith("AVB") and not row["parent"]
+                if (article.get("code","").startswith(assemblies.COMPONENT_PREFIXES) and not row["parent"]
                         and c.get("annotation", {}).get("scope") == "fits_assembly"):
                     row["parents"] = [p for p in article["assemblies"] if p["status"] != "rejected"
                                       and c["search_key"].upper() in p["shared"]]
@@ -521,7 +521,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                 tab = {"oe": "oe", "technical": "tech", "application": "fitment"}[request.form["kind"]]
             else:
                 abort(400)
-            reconcile = (edited.startswith(("AVB","ASC")) and
+            reconcile = (edited.startswith(("AVB","ASC","SHA","SHS")) and
                          (action == "oe" or action == "save" and request.form.get("kind") == "oe"
                           or action == "match" and request.form.getlist("oe")))
             changed = set()
@@ -573,9 +573,9 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
             code = codes[0]
         full = detail(code) if code else None
         product = comparison(full, request.args.get("cross", type=int)) if full and "cross" in request.args else None
-        valve_oe = bool(code and code.startswith("AVB") and tab == "oe" and not product)
-        active_tab = requested if valve_oe else tab
-        article = gs_only(db(), full, show_linked=valve_oe) if full else None
+        component_oe = bool(code and code.startswith(assemblies.COMPONENT_PREFIXES) and tab == "oe" and not product)
+        active_tab = requested if component_oe else tab
+        article = gs_only(db(), full, show_linked=component_oe) if full else None
         if article and product:
             prepare_offers(article, product)
         index = codes.index(code) if code in codes else None
@@ -588,7 +588,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
         return render_template("workspace.html" if partial else "index.html",
                                groups=GROUPS, gaps=GAPS, filters=filters, data=data,
                                article=article, index=index, tab=tab, link=link, tabs=TABS,
-                               active_tab=active_tab, valve_oe=valve_oe,
+                               active_tab=active_tab, component_oe=component_oe,
                                models=applications() if tab == "assemblies" else {},
                                brands=oe_brands.choices(db()) if tab == "oe" else [],
                                product=product, update_url=url_for("update", code=code,

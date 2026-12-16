@@ -1,4 +1,5 @@
-<div class="tools"><strong>{{ 'Component valve blocks' if code.startswith('ASC') else 'Parent compressors' }}</strong><a class="reference" href="/assemblies">All assemblies →</a></div>
+{% set headings = {'ASC':'Component valve blocks', 'AVB':'Parent compressors', 'SHA':'Parent struts', 'SHS':'Component air springs'} %}
+<div class="tools"><strong>{{ headings.get(code[:3], 'Assembly links') }}</strong><a class="reference" href="/assemblies">All assemblies →</a></div>
 {% for pair in article.assemblies %}
 <article class="assembly-card" id="{{ pair.parent }}-{{ pair.child }}">
   <div class="route">
@@ -26,7 +27,7 @@
     {% if pair.status!='rejected' %}
       {% if pair.shared or pair.numbers %}
       <strong>Which shared OE numbers refer to the assembly?</strong>
-      <small>Checked numbers appear on the compressor and support valve matches through it. Uncheck a linked number to return it to the valve.</small>
+      <small>Checked numbers appear on {{ pair.parent }} and support matches for {{ pair.child }}. Uncheck a number to return it to {{ pair.child }}.</small>
       <div class="number-options">{% for n in (pair.shared + pair.numbers)|unique %}<label><input type="checkbox" name="numbers" value="{{ n }}"{% if n in pair.numbers %} checked{% endif %}> {{ n }}</label>{% endfor %}</div>
       {% endif %}
       <input name="note" aria-label="Review note" placeholder="Review note (optional)" maxlength="500">
@@ -40,4 +41,4 @@
   </form>
   {% endif %}
 </article>
-{% else %}<p>No compressor / valve link found for this article.</p>{% endfor %}
+{% else %}<p>No assembly link found for this article.</p>{% endfor %}

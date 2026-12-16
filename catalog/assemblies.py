@@ -1,4 +1,4 @@
-"""Identify compressor / valve-block pairs without assuming they are interchangeable."""
+"""Discover and review compressor/valve and strut/air spring relationships."""
 from collections import defaultdict
 from contextlib import closing
 from getpass import getuser
@@ -7,10 +7,33 @@ from pathlib import Path
 
 from catalog import connect, DATABASE, compact, encode
 
+COMPONENT_PREFIXES = ("AVB", "SHA")
+
 
 def initialize(db):
     ddl = Path(__file__).with_name("assemblies.sql").read_text(encoding="utf-8")
-    db.executescript(ddl)
+    schema = db.execute("SELECT sql FROM sqlite_master WHERE name='assembly_pair'").fetchone()
+    if not schema or "'SHS'" in schema[0]:
+        db.executescript(ddl)
+        return
+    # SQLite cannot alter CHECK constraints. Rebuild both sides of the foreign
+    # key together, retaining all prior decisions and their original IDs.
+    try:
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            ALTER TABLE assembly_review RENAME TO old_assembly_review;
+            ALTER TABLE assembly_pair RENAME TO old_assembly_pair;
+            DROP INDEX IF EXISTS assembly_decisions;
+        """ + ddl + """
+            INSERT INTO assembly_pair SELECT * FROM old_assembly_pair;
+            INSERT INTO assembly_review SELECT * FROM old_assembly_review;
+            DROP TABLE old_assembly_review;
+            DROP TABLE old_assembly_pair;
+            COMMIT;
+        """)
+    except Exception:
+        db.rollback()
+        raise
 
 
 def available(db):
@@ -26,18 +49,22 @@ def discover(db):
     parts = defaultdict(lambda: defaultdict(set))
     extra = defaultdict(lambda: defaultdict(set))
     makes = defaultdict(set)
-    classified_keys = {row["search_key"].upper() for row in classified(db)}
+    components = classified(db)
+    classified_keys = {row["search_key"].upper() for row in components if row["gs_code"].startswith("AVB")}
+    spring_ids = {row["id"] for row in components if row["gs_code"].startswith("SHA")}
     rows = db.execute("""
         SELECT c.gs_code,c.kind,c.label,c.value,c.qualifiers,s.origin,e.raw,c.id
         FROM catalog_claim c JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id
-        WHERE substr(c.gs_code,1,3) IN ('ASC','AVB') AND c.status <> 'rejected'
+        WHERE (substr(c.gs_code,1,3) IN ('ASC','AVB')
+               OR (substr(c.gs_code,1,3) IN ('SHS','SHA') AND c.kind='oe'))
+        AND c.status <> 'rejected'
         AND (c.kind IN ('oe','identifier','aftermarket','oe_text') OR c.label='Voltage component')
         AND c.id NOT IN (SELECT json_extract(ed.raw,'$.replaces') FROM evidence ed
           JOIN source es ON es.id=ed.source_id WHERE es.origin='GS edit'
           AND json_extract(ed.raw,'$.replaces') IS NOT NULL)
     """)
     for code, kind, brand, value, meta, origin, raw, cid in rows:
-        if cid in archived:
+        if cid in archived or (code.startswith("SHA") and cid not in spring_ids):
             continue
         rec = series[code]
         key = compact(value).upper()
@@ -62,8 +89,9 @@ def discover(db):
                         if len(ref) >= 7:
                             extra[code][ref].add(f"{brand} {value}")
 
-    for parent in sorted(c for c in series if c.startswith("ASC")):
-        for child in sorted(c for c in series if c.startswith("AVB")):
+    for parent in sorted(c for c in series if c.startswith(("ASC","SHS"))):
+        prefix = "SHA" if parent.startswith("SHS") else "AVB"
+        for child in sorted(c for c in series if c.startswith(prefix)):
             a, b = series[parent], series[child]
             direct = set(parts[parent]) & (b["voltage"] | b["am"])
             common = {n for n in a["oe"] & b["oe"]
@@ -85,18 +113,18 @@ def discover(db):
 
 
 def classified(db, code=None):
-    """Active valve OEs explicitly marked as assembly references, including manual entries."""
+    """Active component OEs explicitly marked as assembly references, including manual entries."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='oe_annotation'").fetchone():
         return []
     return db.execute("""
         SELECT c.gs_code,c.search_key,c.value,c.label,c.status,c.id
         FROM oe_annotation a JOIN catalog_claim c ON c.id=a.claim_id
-        WHERE a.scope='fits_assembly' AND c.kind='oe' AND c.gs_code LIKE 'AVB%'
+        WHERE a.scope='fits_assembly' AND c.kind='oe' AND substr(c.gs_code,1,3) IN (?,?)
         AND c.status!='rejected' AND (? IS NULL OR c.gs_code=?)
         AND c.id NOT IN (SELECT json_extract(e.raw,'$.replaces') FROM evidence e
             JOIN source s ON s.id=e.source_id WHERE s.origin='GS edit'
             AND json_extract(e.raw,'$.replaces') IS NOT NULL)
-    """, (code, code)).fetchall()
+    """, (*COMPONENT_PREFIXES, code, code)).fetchall()
 
 
 def refresh(db, approved=None):
@@ -128,7 +156,7 @@ def refresh(db, approved=None):
             continue
         updates.setdefault((parent,child), set(pair["numbers"])).add(n)
     for (parent,child), numbers in updates.items():
-        review(db,parent,child,"confirmed",numbers,"Linked assembly OE to the only confirmed compressor")
+        review(db,parent,child,"confirmed",numbers,"Linked assembly OE to the only confirmed parent")
     return len(found)
 
 
@@ -160,7 +188,7 @@ def review(db, parent, child, status, numbers, note="", reviewer=None):
         raise ValueError("Choose only OE numbers reported for both articles")
     for other in links(db, child):
         if other["parent"] != parent and set(selected).intersection(other["numbers"]):
-            raise ValueError("Unlink this OE from the other compressor first")
+            raise ValueError("Unlink this OE from the other parent first")
     db.execute("""INSERT INTO assembly_review(parent,child,status,numbers,reviewer,note)
                   VALUES (?,?,?,?,?,?)""", (parent,child,status,encode(selected),reviewer or getuser(),note))
 

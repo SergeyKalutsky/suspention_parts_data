@@ -64,7 +64,7 @@
       </div>
       <span>{{ item.application or groups[item.code[:3]] }}</span>
       <small>{{ item.position or groups[item.code[:3]] }}{% if item.voltage_only %} · Voltage only{% endif %}{% if item.has_notes %} · <b class="match">Notes</b>{% endif %}</small>
-      {% if item.links %}<small class="match">{{ 'Components' if item.code.startswith('ASC') else 'Part of' }} · {{ item.links|length }}{{ ' · review' if 'pending' in item.links }}</small>{% endif %}
+      {% if item.links %}<small class="match">{{ 'Components' if item.code.startswith(('ASC','SHS')) else 'Part of' }} · {{ item.links|length }}{{ ' · review' if 'pending' in item.links }}</small>{% endif %}
       {% if item.matches %}<small class="match">{{ item.matches|join(' · ') }}</small>{% endif %}
     </a>
   {% endfor %}
@@ -137,7 +137,7 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
   <nav class="tabs" aria-label="Article sections">
     {% for key,label in tabs.items() %}
       {% set count = sections[key]|rejectattr('archived')|list|length %}
-      {% if key=='oe' and code.startswith('AVB') and not valve_oe %}
+      {% if key=='oe' and code.startswith(('AVB','SHA')) and not component_oe %}
         {% set count = count + article.assemblies|map(attribute='numbers')|sum(start=[])|length %}
       {% endif %}
       {{ jump(link(code,key),label ~ '  ' ~ count,'',tab==key) }}
@@ -156,9 +156,9 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
     {% else %}<p>No photos for this article.</p>{% endfor %}
     </div>
   {% else %}
-    {% set records = sections['direct_oe' if active_tab=='oe' else active_tab] if valve_oe else sections[tab] %}
+    {% set records = sections['direct_oe' if active_tab=='oe' else active_tab] if component_oe else sections[tab] %}
     {% if tab=='oe' %}
-    {% if code.startswith('AVB') %}
+    {% if component_oe %}
     {% include 'assembly_oes.html' %}
     {% else %}
     {% for pair in article.assemblies if pair.numbers %}
@@ -171,7 +171,7 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
     <div class="tools"><input type="search" placeholder="Filter {{ tabs[tab]|lower }}…" aria-label="Filter this tab" @input="filterRows">
       {% if not read_only and tab in ['oe','tech','fitment'] and active_tab!='assembly_oe' %}{{ editor(tab,update_url,brands,active_tab=='assembly_waiting') }}{% endif %}
       <small x-text="visibleCount">{{ records|length }} records</small></div>
-    <table{% if tab=='oe' and code.startswith('AVB') %} class="valve-oes"{% endif %}><thead><tr>
+    <table{% if component_oe %} class="component-oes"{% endif %}><thead><tr>
     {% if tab=='sources' %}<th>Source</th><th>Claim</th><th>Evidence</th>
     {% elif tab in ['oe','aftermarket'] %}<th>Brand</th><th>Article number</th>{% if tab=='aftermarket' %}<th>Matching OEs</th>{% endif %}<th>Status</th><th>Source</th>
     {% else %}<th>Field</th><th>Value</th><th>Status</th><th>Source</th>{% endif %}
@@ -197,7 +197,7 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
           {% if c.annotation %}
             {% set a = c.annotation %}
             {% if a.oe_designation %}<small>{{ a.oe_designation }}</small>{% endif %}
-            {% if a.scope %}<small>{{ 'Direct' if a.scope=='direct_replacement' else ('Assembly OE' if code.startswith('AVB') else 'Part of') }}</small>{% endif %}
+            {% if a.scope %}<small>{{ 'Direct' if a.scope=='direct_replacement' else ('Assembly OE' if component_oe else 'Part of') }}</small>{% endif %}
             {% if a.note %}<small class="oe-note">{{ a.note }}</small>{% endif %}
           {% endif %}
           {% if c.kind=='oe_text' %}<small>Unparsed</small>{% endif %}
@@ -260,12 +260,12 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
               </button>
             {% else %}
-              {% if active_tab=='oe' and code.startswith('AVB') %}
+              {% if active_tab=='oe' and component_oe %}
               <button type="submit" name="status" value="assembly" title="Classify {{ target }} as an assembly OE">Assembly</button>
               {% elif active_tab=='assembly_waiting' %}
               <button type="submit" name="status" value="confirmed" title="Approve {{ target }} as a direct OE">Direct</button>
               {% endif %}
-              <button type="submit" name="status" value="{{ 'assembly' if active_tab=='assembly_waiting' else 'confirmed' }}" title="{{ 'Approve as assembly OE' if active_tab=='assembly_waiting' else 'Approve as direct OE' if valve_oe else 'Approve' }}" aria-label="Approve {{ target }}">
+              <button type="submit" name="status" value="{{ 'assembly' if active_tab=='assembly_waiting' else 'confirmed' }}" title="{{ 'Approve as assembly OE' if active_tab=='assembly_waiting' else 'Approve as direct OE' if component_oe else 'Approve' }}" aria-label="Approve {{ target }}">
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
               </button>
               <button type="button" value="rejected" data-review="{{ target }}" title="Reject" aria-label="Reject {{ target }}">

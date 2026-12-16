@@ -301,6 +301,31 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(saved["558103M000"]["status"], "rejected")
         self.assertEqual(saved["558103M000"]["id"], edited["id"])
 
+    def test_adding_oe_brand_keeps_review_and_annotation(self):
+        def current(number):
+            groups = self.client.get("/api/articles/ASC0002").json["original_cross_references"]
+            return next(c for group in groups for c in group if c["number"] == number)
+
+        for number, status in [("1111111", "confirmed"), ("2222222", "rejected")]:
+            with closing(connect(self.path)) as db, db:
+                claim = add_claim(db, "ASC0002", "oe", number, source_id=add_source(db, "YOUKEY", "file"),
+                                  locator=number, raw=number)
+            form = dict(action="save", kind="oe", old=claim, value=number)
+            self.assertEqual(self.post(**form, oe_designation="Spring", note="Fitment").status_code, 303)
+            self.assertEqual(self.post(action="oe", claim=claim, status=status, note="Reviewed").status_code, 303)
+            before = current(number)
+            self.assertEqual(self.post(**form, label="BMW").status_code, 303)
+            after = current(number)
+            self.assertEqual(after["brand"], "BMW")
+            self.assertEqual(after["status"], status)
+            for key in ("note", "reviewer", "reviewed_at"):
+                self.assertEqual(after[key], before[key])
+            self.assertEqual(after["annotation"], dict(before["annotation"], claim_id=after["id"]))
+
+        self.assertEqual(self.post(action="save", kind="oe", old=after["id"],
+                                   value="3333333", label="BMW").status_code, 303)
+        self.assertEqual(current("3333333")["status"], "needs_review")
+
     def test_oe_annotations_are_independent_of_review(self):
         number = "4F0616005F"
         with closing(connect(self.path)) as db, db:
@@ -566,6 +591,72 @@ class WorkspaceTests(unittest.TestCase):
         self.client.post(endpoint, headers=headers, data=dict(form, status="pending"))
         self.assertTrue(oe("AVB0001"))
         self.assertFalse(oe("ASC0001"))
+
+    def test_air_spring_routes_only_shared_assembly_numbers(self):
+        import assemblies
+        with closing(connect(self.path)) as db, db:
+            for code in ("SHA2001", "SHS2001"):
+                db.execute("INSERT INTO article VALUES (?,?,?)", (code, code[:3], 4 if code.startswith("SHA") else 5))
+            def oe(code, n):
+                return add_claim(db, code, "oe", n, source_id=add_source(db,"YOUKEY","file"),
+                                 locator=code, raw=n)
+            shared, missing = "37106877559", "37106877553"
+            oe("SHS2001", shared)
+            ids = [oe("SHA2001", n) for n in (shared, missing)]
+            self.assertEqual(assemblies.refresh(db), 0)
+        url = "/articles/SHA2001"
+        def post(**form):
+            return self.client.post(url+"/review", headers={"Origin":"http://localhost"}, data=form)
+        for cid in ids:
+            self.assertEqual(post(action="oe", claim=cid, status="assembly").status_code, 303)
+        form = dict(action="assembly", parent="SHS2001", child="SHA2001", status="confirmed")
+        self.assertEqual(post(numbers=missing, **form).status_code, 400)
+        self.assertEqual(post(numbers=shared, **form).status_code, 303)
+        with closing(connect(self.path)) as db, db:
+            assemblies.refresh(db)
+            self.assertEqual(assemblies.routes(db), {("SHA2001", shared, "SHS2001")})
+        self.assertIn(b"Parent struts", self.client.get(url+"?tab=assemblies").data)
+        for tab, expected in (("assembly_oe", shared), ("assembly_waiting", missing)):
+            body = self.client.get(url+"?tab="+tab).data.split(b"<tbody>")[1].split(b"</tbody>")[0]
+            self.assertIn(expected.encode(), body)
+        visible = self.client.get("/api/articles/SHA2001").json["original_cross_references"]
+        self.assertEqual([r["number"] for r, in visible], [missing])
+
+    def test_voltage_order_match_survives_without_oe_overlap(self):
+        import matching
+        with closing(connect(self.path)) as db, db:
+            matching.initialize(db)
+            source = add_source(db, "Voltage catalog", "listing")
+            add_claim(db, "ASC0001", "identifier", "WAB1000", label="Вольтаж (order field)",
+                      source_id=add_source(db, "Factory order", "order"), locator="G1", raw="WAB1000")
+            ids = []
+            for listing in ("WAB1000", "WAB1001"):
+                cid = add_claim(db, "ASC0001", "aftermarket", listing, label="KRAUF",
+                                source_id=source, locator="item", raw={"voltage_article":listing})
+                db.execute("INSERT INTO aftermarket_oe VALUES (?, '1234567','1234567',?,'OE',0)", (cid, source))
+                ids.append(cid)
+            self.assertEqual(matching.archived_ids(db), {ids[1]})
+        groups = self.client.get("/api/articles/ASC0001").json["aftermarket_cross_references"]
+        self.assertEqual({c["id"] for group in groups for c in group if c["archived"]}, {ids[1]})
+
+    def test_air_spring_assembly_button(self):
+        with closing(connect(self.path)) as db, db:
+            db.execute("INSERT INTO article VALUES ('SHA2001','Air springs',4)")
+            cid = add_claim(db, "SHA2001", "oe", "12345678901", source_id=add_source(db,"YOUKEY","file"),
+                            locator="spring", raw="12345678901")
+        url = "/articles/SHA2001"
+        def table(tab):
+            return self.client.get(url+"?tab="+tab).data.split(b"<tbody>")[1].split(b"</tbody>")[0]
+        self.assertIn(b'value="assembly"', table("oe"))
+        for status in ("assembly", "needs_review", "confirmed"):
+            result = self.client.post(url+"/review",headers={"Origin":"http://localhost"},
+                                      data=dict(action="oe",claim=cid,status=status))
+            self.assertEqual(result.status_code,303)
+            direct = status == "confirmed"
+            self.assertEqual(b"12345678901" in table("oe"), direct)
+            self.assertEqual(b"12345678901" in table("assembly_waiting"), not direct)
+            rows = self.client.get("/api/articles?gap=assembly_waiting").json["articles"]
+            self.assertEqual("SHA2001" in [a["code"] for a in rows], not direct)
 
     def test_pending_assembly_oe_has_separate_review_table(self):
         url = "/articles/AVB0001"

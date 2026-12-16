@@ -3,10 +3,10 @@
 <title>GS · Assemblies</title><link rel="icon" href="/static/favicon.ico"><link rel="stylesheet" href="/static/style.css"></head>
 <body><header class="top">{% include "logo.html" %} <a href="/?gap=assembly_pending&tab=assemblies">Review queue →</a></header>
 <main class="assembly-index">
-<h1>Compressor assemblies</h1>
+<h1>Assemblies</h1>
 <p>{{ pairs|length }} pairs · {{ stats.confirmed }} confirmed · {{ stats.pending }} pending · {{ stats.rejected }} rejected</p>
 <p>Open either article to inspect sources and review the link. A shared number alone does not establish a component relationship.</p>
-<table><thead><tr><th>Compressor</th><th>Valve block</th><th>Evidence</th><th>Decision / assembly OE</th></tr></thead>
+<table><thead><tr><th>Parent</th><th>Component</th><th>Evidence</th><th>Decision / assembly OE</th></tr></thead>
 <tbody>{% for pair in pairs %}
 <tr>{% for code in (pair.parent,pair.child) %}<td><a class="compare-link" href="/articles/{{ code }}?tab=assemblies#{{ pair.parent }}-{{ pair.child }}">{{ code }}</a>
 <small>{{ models.get(code,'')|truncate(90) }}</small></td>{% endfor %}

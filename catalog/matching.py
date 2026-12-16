@@ -246,11 +246,26 @@ def manual_ids(db):
         WHERE r.id=(SELECT max(id) FROM review WHERE claim_id=r.claim_id)""")}
 
 
+def independent_ids(db, code=None):
+    """Direct order listings survive loss of their last matching OE."""
+    clause = "AND v.gs_code=?" if code else ""
+    rows = db.execute(f"""
+        SELECT DISTINCT c.id
+        FROM claim v JOIN tech_info t ON t.claim_id=v.id
+        JOIN claim c ON c.gs_code=v.gs_code AND c.kind='aftermarket'
+        JOIN evidence e ON e.claim_id=c.id JOIN source s ON s.id=e.source_id
+        WHERE v.kind='identifier' AND t.field='Вольтаж (order field)' {clause}
+          AND s.origin='Voltage catalog' AND trim(t.value)<>''
+          AND trim(t.value)=trim(json_extract(e.raw,'$.voltage_article')) COLLATE NOCASE
+    """, (code,) if code else ())
+    return manual_ids(db) | {r[0] for r in rows}
+
+
 def archived_ids(db):
     if not available(db):
         return set()
     return {r[0] for r in db.execute(
-        "SELECT claim_id FROM aftermarket_oe GROUP BY claim_id HAVING max(active)=0")} - manual_ids(db)
+        "SELECT claim_id FROM aftermarket_oe GROUP BY claim_id HAVING max(active)=0")} - independent_ids(db)
 
 
 def annotate(db, code, claims):
@@ -294,8 +309,8 @@ def annotate(db, code, claims):
             if key in via:
                 claims[cid]["assembly_matches"][value] = via[key]
                 claims[cid]["match_sources"][value].append(via[key])
-    manual = manual_ids(db)
+    independent = independent_ids(db, code)
     for c in claims.values():
         if c["kind"] == "aftermarket":
-            c["archived"] = (c["id"] not in manual and bool(c["archived"] or c["former_oes"])
+            c["archived"] = (c["id"] not in independent and bool(c["archived"] or c["former_oes"])
                              and not c["matching_oes"])
