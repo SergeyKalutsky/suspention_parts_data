@@ -10,7 +10,8 @@
 <tbody>{% for pair in pairs %}
 <tr>{% for code in (pair.parent,pair.child) %}<td><a class="compare-link" href="/articles/{{ code }}?tab=assemblies#{{ pair.parent }}-{{ pair.child }}">{{ code }}</a>
 <small>{{ models.get(code,'')|truncate(90) }}</small></td>{% endfor %}
-<td>{% if pair.parts %}Voltage · {{ pair.parts|join(', ') }}{% endif %}
+<td>{% if pair.manual %}Manual link{% endif %}
+{% if pair.parts %}Voltage · {{ pair.parts|join(', ') }}{% endif %}
 {% if pair.pump %}Supplier · Fit pump{% endif %}
 {% if pair.shared %}<small>{{ pair.shared|length }} shared OE</small>{% endif %}
 {% if pair.indirect %}<small>{{ pair.indirect|length }} via aftermarket</small>{% endif %}</td>

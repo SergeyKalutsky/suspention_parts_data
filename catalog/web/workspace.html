@@ -168,12 +168,17 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
     {% endfor %}
     {% endif %}
     {% endif %}
+    {% set bulk = not read_only and tab in ['oe','aftermarket'] and records %}
     <div class="tools"><input type="search" placeholder="Filter {{ tabs[tab]|lower }}…" aria-label="Filter this tab" @input="filterRows">
-      {% if not read_only and tab in ['oe','tech','fitment'] and active_tab!='assembly_oe' %}{{ editor(tab,update_url,brands,active_tab=='assembly_waiting') }}{% endif %}
+      {% if bulk %}
+      <button type="button" class="primary" data-bulk-open hidden>Actions (<span data-count></span>)</button>
+      {% include 'bulk.html' %}
+      {% endif %}
+      {% if not read_only and tab in ['oe','aftermarket','tech','fitment'] and active_tab!='assembly_oe' %}{{ editor(tab,update_url,brands,active_tab=='assembly_waiting') }}{% endif %}
       <small x-text="visibleCount">{{ records|length }} records</small></div>
     <table{% if component_oe %} class="component-oes"{% endif %}><thead><tr>
     {% if tab=='sources' %}<th>Source</th><th>Claim</th><th>Evidence</th>
-    {% elif tab in ['oe','aftermarket'] %}<th>Brand</th><th>Article number</th>{% if tab=='aftermarket' %}<th>Matching OEs</th>{% endif %}<th>Status</th><th>Source</th>
+    {% elif tab in ['oe','aftermarket'] %}<th>{% if bulk %}<input type="checkbox" data-select-all aria-label="Select all visible rows" title="Select all visible rows"> {% endif %}Brand</th><th>Article number</th>{% if tab=='aftermarket' %}<th>Matching OEs</th>{% endif %}<th>Status</th><th>Source</th>
     {% else %}<th>Field</th><th>Value</th><th>Status</th><th>Source</th>{% endif %}
     {% if not read_only and tab in ['oe','aftermarket'] %}<th class="actions-heading">Actions</th>{% endif %}
     </tr></thead><tbody>
@@ -185,7 +190,8 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
       {% endfor %}
     {% else %}
       {% for row in records %}
-      <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} id="oe-{{ row.claims[0].id }}" data-status="{{ row.claims[0].status }}"{% endif %}><td>{{ row.label or '—' }}</td>
+      <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} id="oe-{{ row.claims[0].id }}" data-status="{{ row.claims[0].status }}"{% endif %}><td>
+          {% if bulk and row.claims[0].kind==tab %}<input type="checkbox" form="bulk" data-number="{{ row.value }}" name="rows" value="{{ row.claims|map(attribute='id')|min }}" aria-label="Select {{ row.label }} {{ row.value }}"> {% endif %}{{ row.label or '—' }}</td>
         <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
             {{ aftermarket_notes(row.claims[0], row.label ~ ' ' ~ row.value) }}
           {% else %}<strong>{{ row.value }}</strong>{% endif %}

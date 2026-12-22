@@ -60,6 +60,8 @@ GS technical fields, OE numbers, photos, and applications initially come from th
 
 ### Approve a link or compare parts
 
+**To add an aftermarket article manually**, open **Aftermarket** and choose **+ Add aftermarket article**. Enter one number and select or type a brand. Save as **Approved** or choose **Pending** for later review. The optional note can record your source. The entry belongs to the current GS article and leaves its OEs unchanged.
+
 **To decide on a link only**, use **✓** or **×** in **Aftermarket**. You can add a note. These buttons leave GS OE numbers unchanged.
 
 **To bring over OE numbers**, follow these steps.
@@ -114,6 +116,20 @@ python catalog/assemblies.py
 The selected references appear on the parent compressor. Valve searches route through that parent. Other numbers and source claims stay unchanged. Reopen the link to restore the original display.
 
 ## Import data
+
+### Corporate brand names
+
+Put the corporate brand workbook in `data/source/Брендс.xlsx`. The first sheet must have `Наименование` in A1 and one name per row in column A. The seed command imports it when present. To refresh only this dictionary, run
+
+```powershell
+python catalog/catalog.py import-brands
+```
+
+The database stores each distinct name with its first source cell and workbook revision. The import skips blanks and `<>`. A failed import leaves the previous dictionary in place.
+
+`GET /api/articles/<code>` adds `corporate_brand` beside `brand` on each OE and aftermarket reference after assembly routing. The source brand, editor, matching rules and review status stay unchanged. A mapped name does not approve a reference. A missing or ambiguous match returns `null` for review before upload.
+
+OE names prefer the catalogue's broader families where available. For example, Audi and VW map to `VAG`. Hyundai, Kia, HYUNDAI/KIA, HUYNDAI and Nuyindas map to `Hyundai-Kia`. Aftermarket names use the workbook spelling, such as `PnevmoPro` for Pnevmo-Pro. Upload scripts can reuse `corporate_brands.BrandMap(db).resolve(brand, oe=True)` with `oe=False` for aftermarket brands.
 
 ### Factory and supplier workbooks
 

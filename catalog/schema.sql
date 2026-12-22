@@ -87,8 +87,17 @@ UNION ALL SELECT claim_id, brand, number, search_key FROM original_cross_referen
 UNION ALL SELECT claim_id, brand, number, search_key FROM aftermarket_cross_reference
 UNION ALL SELECT claim_id, field, value, search_key FROM application;
 
+CREATE TABLE IF NOT EXISTS brand_edit (
+    id INTEGER PRIMARY KEY,
+    claim_id INTEGER NOT NULL REFERENCES claim(id) ON DELETE CASCADE,
+    brand TEXT NOT NULL, editor TEXT NOT NULL,
+    edited_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS brand_edit_by_claim ON brand_edit(claim_id,id DESC);
+
 CREATE VIEW IF NOT EXISTS catalog_claim AS
-SELECT c.*, v.label, v.value, v.search_key, COALESCE(r.status, 'candidate') AS status,
+SELECT c.*, COALESCE((SELECT brand FROM brand_edit WHERE claim_id=c.id ORDER BY id DESC LIMIT 1),
+                     v.label) AS label, v.value, v.search_key, COALESCE(r.status, 'candidate') AS status,
        r.reviewer, r.note, r.reviewed_at
 FROM claim c
 JOIN claim_value v ON v.claim_id = c.id

@@ -1,5 +1,29 @@
 {% set headings = {'ASC':'Component valve blocks', 'AVB':'Parent compressors', 'SHA':'Parent struts', 'SHS':'Component air springs'} %}
 <div class="tools"><strong>{{ headings.get(code[:3], 'Assembly links') }}</strong><a class="reference" href="/assemblies">All assemblies →</a></div>
+{% if counterparts and not read_only %}
+{% set role = 'component' if code[:3] in ('ASC','SHS') else 'parent assembly' %}
+<details class="assembly-card"{% if not article.assemblies %} open{% endif %}>
+  <summary class="reference">+ Add {{ role }}</summary>
+  <form method="post" action="{{ update_url }}" class="assembly-form manual-link">
+    <input type="hidden" name="action" value="add_assembly">
+    <assembly-picker>
+    <select name="other" required aria-label="Choose {{ role }}">
+      <option value="">Choose {{ role }} for {{ code }}</option>
+      {% for id in counterparts %}<option value="{{ id }}">{{ id }} · {{ models.get(id,'') }}</option>{% endfor %}
+    </select>
+    <input type="search" hidden required disabled autocomplete="off" role="combobox"
+           aria-label="Search {{ role }}" aria-expanded="false" aria-controls="assembly-results"
+           placeholder="Search {{ role }} by GS code or vehicle">
+    <div id="assembly-results" role="listbox" aria-label="Matching articles" hidden></div>
+    <small role="status" hidden>No matching articles</small>
+    </assembly-picker>
+    <input name="note" aria-label="Evidence for manual link" placeholder="Evidence or note (optional)" maxlength="500">
+    <button name="status" value="pending">Add for review</button>
+    <button class="primary" name="status" value="confirmed">Confirm link</button>
+    <small>Both articles will show this link. OE assignments stay unchanged.</small>
+  </form>
+</details>
+{% endif %}
 {% for pair in article.assemblies %}
 <article class="assembly-card" id="{{ pair.parent }}-{{ pair.child }}">
   <div class="route">
@@ -7,6 +31,7 @@
     <a href="/articles/{{ pair.parent }}?tab=assemblies">{{ pair.parent }}</a> →
     <a href="/articles/{{ pair.child }}?tab=assemblies">{{ pair.child }}</a>
     <span class="badge {{ pair.status }}">{{ pair.status|capitalize }}</span>
+    {% if pair.manual %}<small>Manual link</small>{% endif %}
   </div>
   {% for id in (pair.parent,pair.child) %}<p><b>{{ id }}</b> · {{ models.get(id,'—') }}</p>{% endfor %}
   {% for name,variants in pair.parts.items() %}
@@ -27,11 +52,11 @@
     {% if pair.status!='rejected' %}
       {% if pair.shared or pair.numbers %}
       <strong>Which shared OE numbers refer to the assembly?</strong>
-      <small>Checked numbers appear on {{ pair.parent }} and support matches for {{ pair.child }}. Uncheck a number to return it to {{ pair.child }}.</small>
+      <small>Saving approves checked numbers as assembly OEs for {{ pair.child }} and lists them on {{ pair.parent }}. Uncheck a number to return it to {{ pair.child }}.</small>
       <div class="number-options">{% for n in (pair.shared + pair.numbers)|unique %}<label><input type="checkbox" name="numbers" value="{{ n }}"{% if n in pair.numbers %} checked{% endif %}> {{ n }}</label>{% endfor %}</div>
       {% endif %}
       <input name="note" aria-label="Review note" placeholder="Review note (optional)" maxlength="500">
-      <button class="primary" name="status" value="confirmed">{{ 'Update assembly OEs' if pair.status=='confirmed' else 'Confirm component' }}</button>
+      <button class="primary" name="status" value="confirmed">{{ 'Confirm component' if pair.status!='confirmed' else 'Update assembly OEs' if pair.shared or pair.numbers else 'Save note' }}</button>
     {% endif %}
     {% if pair.status=='pending' %}
       <button name="status" value="rejected">Reject link</button>

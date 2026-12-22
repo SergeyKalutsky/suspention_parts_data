@@ -227,6 +227,13 @@ dialog.review-dialog {width:min(94vw,420px)}
 .assembly-form small,.number-options {flex-basis:100%}
 .number-options label {background:#f1f5f8;padding:6px;cursor:pointer}
 .assembly-form input[name=note] {flex:1;min-width:145px}
+.manual-link assembly-picker {flex:1 0 100%;min-width:0}
+assembly-picker :is(select,input) {width:100%;border:1px solid var(--line)}
+assembly-picker [role=listbox] {max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:6px}
+assembly-picker [role=option] {padding:8px 12px;cursor:pointer;font-size:13px;overflow-wrap:anywhere}
+assembly-picker [role=option]:is(:hover,[aria-selected=true]) {background:#e2f5f4;color:#006965}
+assembly-picker [role=status] {color:var(--muted)}
+.manual-link input[name=note] {border:1px solid var(--line)}
 .badge.pending {background:#fff0d7;color:#814800}
 @media(min-width:1001px) and (max-width:1170px){.top {gap:12px}.top select {max-width:148px}}
 
@@ -239,3 +246,16 @@ dialog.review-dialog {width:min(94vw,420px)}
 .factory-badge svg {width:13px;height:13px;fill:currentColor}
 #aftermarket tr[data-status=archived] td {background:#fff1f1;color:#922e26}
 #aftermarket tr[data-status=archived] a,.former {color:#a62323}
+.tools:has([data-bulk-open]:not([hidden])) > [data-editor] {display:none}
+.tools:has([data-bulk-open]) {flex-wrap:wrap}
+.bulk-dialog .selection {margin:-6px 0 16px;color:var(--muted);max-height:5em;overflow:auto;overflow-wrap:anywhere}
+#bulk input[type=hidden] {display:none}
+#bulk .choice {display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:6px 0;cursor:pointer}
+#bulk .choice:has(:checked) {background:var(--soft);border-color:var(--accent)}
+#bulk .choice input {width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+#bulk .choice small {display:block;font-weight:400;color:var(--muted)}
+#bulk .brand-matches {position:static}
+#bulk .editor-actions {margin-top:18px}
+#bulk:has([value=rejected]:checked) .primary {background:#af302f;border-color:#af302f}
+input[form=bulk],input[data-select-all] {vertical-align:middle;margin:0 6px 0 0;width:15px;height:15px;cursor:pointer}
+tr:has(input[form=bulk]:checked) td:first-child {box-shadow:inset 3px 0 var(--accent)}

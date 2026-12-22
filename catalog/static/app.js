@@ -1,3 +1,80 @@
+customElements.define("assembly-picker", class extends HTMLElement {
+    connectedCallback() {
+        const select = this.querySelector("select");
+        const input = this.querySelector("input");
+        const list = this.querySelector("[role=listbox]");
+        const empty = this.querySelector("[role=status]");
+        const options = [...select.options].slice(1);
+        select.hidden = true;
+        select.required = false;
+        input.hidden = input.disabled = false;
+        let active;
+        const highlight = row => {
+            active?.setAttribute("aria-selected", "false");
+            active = row;
+            if (!row) return input.removeAttribute("aria-activedescendant");
+            row.setAttribute("aria-selected", "true");
+            input.setAttribute("aria-activedescendant", row.id);
+            row.scrollIntoView({block: "nearest"});
+        };
+        const close = () => {
+            highlight(null);
+            list.hidden = empty.hidden = true;
+            input.setAttribute("aria-expanded", "false");
+        };
+        const choose = row => {
+            select.value = row.dataset.code;
+            input.value = row.textContent;
+            input.setCustomValidity("");
+            close();
+        };
+        const show = () => {
+            const terms = select.value ? [] : input.value.trim().toLowerCase().split(/\s+/);
+            const matches = options.filter(o => terms.every(t => o.text.toLowerCase().includes(t)));
+            list.replaceChildren(...matches.map(option => {
+                const row = document.createElement("div");
+                row.role = "option";
+                row.id = "match-" + option.value;
+                row.dataset.code = option.value;
+                row.textContent = option.text;
+                row.onmousedown = e => e.preventDefault();
+                row.onclick = () => choose(row);
+                return row;
+            }));
+            list.hidden = !matches.length;
+            empty.hidden = !!matches.length;
+            input.setAttribute("aria-expanded", String(!list.hidden));
+            highlight(list.querySelector('[data-code="' + select.value + '"]') || list.firstElementChild);
+        };
+        input.oninput = () => {
+            select.value = "";
+            input.setCustomValidity("Choose an article from the results.");
+            show();
+        };
+        input.onfocus = () => {
+            if (select.value) input.select();
+            show();
+        };
+        input.onclick = () => { if (list.hidden) show(); };
+        input.onblur = close;
+        input.onkeydown = event => {
+            if (event.isComposing) return;
+            if (event.key === "Enter") {
+                event.preventDefault();
+                if (active) choose(active);
+            } else if (event.key === "Escape" && (!list.hidden || !empty.hidden)) {
+                event.preventDefault();
+                close();
+            } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+                event.preventDefault();
+                if (!active) show();
+                else highlight((event.key === "ArrowDown" ? active.nextElementSibling : active.previousElementSibling) || active);
+            }
+        };
+        close();
+    }
+});
+
 customElements.define("brand-picker", class extends HTMLElement {
     constructor() {
         super();
@@ -99,7 +176,7 @@ document.addEventListener("click", event => {
     }
     const trigger = event.target.closest("[data-editor]");
     if (!trigger) return;
-    const dialog = trigger.closest("main").querySelector("dialog.editor:not(.review-dialog,.notes-dialog)");
+    const dialog = trigger.closest("main").querySelector("dialog.editor:not(.review-dialog,.notes-dialog,.bulk-dialog)");
     const form = dialog.querySelector("form");
     const fields = form.elements;
     const row = JSON.parse(trigger.dataset.editor);
@@ -127,6 +204,56 @@ document.addEventListener("click", event => {
     slides[(index + Number(arrow.dataset.step) + slides.length) % slides.length].hidden = false;
 });
 
+function updateSelection(root, selectAll) {
+    const form = root.querySelector("#bulk");
+    if (!form) return;
+    const master = root.querySelector("[data-select-all]");
+    const rows = [...root.querySelectorAll('input[form="bulk"]')];
+    const visible = rows.filter(box => !box.closest("tr").hidden);
+    for (const box of rows) {
+        if (box.closest("tr").hidden) box.checked = false;
+        else if (selectAll !== undefined) box.checked = selectAll;
+    }
+    const selected = visible.filter(box => box.checked);
+    master.checked = selected.length > 0 && selected.length === visible.length;
+    master.indeterminate = selected.length > 0 && !master.checked;
+    const open = root.querySelector("[data-bulk-open]");
+    open.hidden = !selected.length;
+    open.querySelector("[data-count]").textContent = selected.length;
+    form.querySelector(".selection").textContent = selected.length + " selected · " +
+        selected.map(box => box.dataset.number).join(", ");
+    const archived = selected.some(box => box.closest("tr").dataset.status === "archived");
+    for (const option of form.querySelectorAll(".choice input")) {
+        option.checked = false;
+        option.closest("label").hidden = archived && option.value !== "brand";
+    }
+    updateBulkAction(form);
+}
+
+function updateBulkAction(form) {
+    const status = form.elements.namedItem("status").value;
+    const picker = form.querySelector("brand-picker");
+    picker.hidden = picker.querySelector("input").disabled = status !== "brand";
+    const note = form.elements.namedItem("note");
+    note.hidden = note.disabled = status !== "rejected";
+    const apply = form.querySelector(".primary");
+    apply.disabled = !status;
+    apply.value = status === "brand" ? "brand" : "bulk_review";
+}
+
+document.addEventListener("click", event => {
+    const open = event.target.closest("[data-bulk-open]");
+    if (open) open.closest(".tools").querySelector(".bulk-dialog").showModal();
+});
+
+document.addEventListener("change", event => {
+    const box = event.target;
+    if (box.matches("#bulk [name=status]")) updateBulkAction(box.form);
+    if (box.matches('[data-select-all],input[form="bulk"]')) {
+        updateSelection(box.closest(".pane"), box.hasAttribute("data-select-all") ? box.checked : undefined);
+    }
+});
+
 document.addEventListener("alpine:init", () => {
     Alpine.data("articlePanel", () => ({
         copyLabel: "Copy summary",
@@ -148,6 +275,7 @@ document.addEventListener("alpine:init", () => {
                 if (!tr.hidden) count++;
             }
             this.visibleCount = count + " records";
+            updateSelection(this.$root);
             this.$root.querySelector("#none").hidden = count !== 0;
         },
         async copySummary() {

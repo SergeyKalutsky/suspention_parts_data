@@ -54,6 +54,30 @@ class WorkspaceTests(unittest.TestCase):
         app.testing = True
         self.client = app.test_client()
 
+    def test_corporate_brands_preserve_the_original_claims_and_editor(self):
+        with closing(connect(self.path)) as db, db:
+            source = add_source(db, "YOUKEY", "catalogue")
+            add_claim(db, "ASC0001", "oe", "558103M000", label="HUYNDAI",
+                      source_id=source, locator="test", raw="HUYNDAI")
+            add_claim(db, "ASC0001", "oe", "558103M001",
+                      source_id=source, locator="blank", raw="")
+        url = "/api/articles/ASC0001"
+        before = self.client.get(url).json
+        with closing(connect(self.path)) as db, db:
+            source = add_source(db, "Corporate brands", "brands")
+            db.executemany("INSERT INTO corporate_brand VALUES (?,?,?)",
+                           [("Hyundai-Kia", source, "A5"), ("Krauf", source, "A6")])
+        after = self.client.get(url).json
+        for table, expected in [("original_cross_references", {"HUYNDAI": "Hyundai-Kia", "": None}),
+                                ("aftermarket_cross_references", {"KRAUF": "Krauf", "WABCO": None})]:
+            for group in before[table]:
+                for claim in group:
+                    self.assertIsNone(claim.pop("corporate_brand"))
+            self.assertEqual({c["brand"]: c.pop("corporate_brand") for group in after[table] for c in group},
+                             expected)
+        self.assertEqual(before, after)
+        self.assertNotIn(b"Hyundai-Kia", self.client.get("/articles/ASC0001?tab=oe").data)
+
     def test_shared_catalogue_is_restricted_and_read_only(self):
         client = create_app(self.path, share_address="192.168.1.10", allow_client="192.168.1.11").test_client()
         url = "http://192.168.1.10:8766/articles/AVB0001"
@@ -235,6 +259,32 @@ class WorkspaceTests(unittest.TestCase):
         return self.client.post("/articles/ASC0002/review", data=data,
                                 headers={"Origin": "http://localhost"})
 
+    def test_bulk_brand_edits_preserve_sources_and_decisions(self):
+        with closing(connect(self.path)) as db, db:
+            src = add_source(db, "YOUKEY", "batch")
+            for kind in ("oe", "aftermarket"):
+                for number in ("8880001", "8880002"):
+                    add_claim(db, "ASC0002", kind, number, source_id=src, locator=number, raw=number)
+        for kind in ("oe", "aftermarket"):
+            with closing(connect(self.path)) as db:
+                ids = [r[0] for r in db.execute("SELECT id FROM catalog_claim WHERE kind=? AND value LIKE '888%'", (kind,))]
+            self.assertEqual(len(ids), 2)
+            self.assertEqual(self.post(action=kind, claim=ids[0], status="confirmed").status_code, 303)
+            form = dict(action="brand", kind=kind, label="BMW" if kind=="oe" else "New maker")
+            self.assertEqual(self.post(**form, rows=ids+[99999]).status_code, 400)
+            self.assertEqual(self.post(**form, rows=ids).status_code, 303)
+            page = self.client.get("/articles/ASC0002?tab="+kind).get_data(as_text=True)
+            self.assertIn('data-select-all', page)
+            for cid in ids:
+                self.assertIn(f'name="rows" value="{cid}"', page)
+            with closing(connect(self.path)) as db:
+                for cid in ids:
+                    row = db.execute("SELECT label,status FROM catalog_claim WHERE id=?", (cid,)).fetchone()
+                    self.assertEqual(row["label"], form["label"])
+                    self.assertEqual(row["status"], "confirmed" if cid==ids[0] else "candidate")
+                    self.assertEqual(db.execute("SELECT label FROM claim_value WHERE claim_id=?", (cid,)).fetchone()[0], "")
+                    self.assertEqual(db.execute("SELECT count(*) FROM brand_edit WHERE claim_id=?", (cid,)).fetchone()[0], 1)
+
     def test_delete_unparsed_oe(self):
         with closing(connect(self.path)) as db, db:
             source = add_source(db, "YOUKEY", "file")
@@ -265,6 +315,7 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertIn("VAG", options())
         self.assertIn("TOYOTA", options())
+        self.assertIn("GENERAL MOTORS", options())
         for number, name in [("111", " New   Make "), ("222", "new make"), ("333", "toyota"), ("444", "")]:
             self.assertEqual(self.post(action="save", kind="oe", value=number, label=name).status_code, 303)
         self.assertEqual(self.post(action="save", kind="oe", value="1,2", label="Invalid").status_code, 400)
@@ -546,6 +597,33 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(oes()["111111"]["number"], "111 111")
         self.assertEqual(search()[0]["oe_count"], 4)
 
+    def test_manual_aftermarket_listing(self):
+        url = "/articles/ASC0002?tab=aftermarket"
+        self.assertIn(b"+ Add aftermarket article", self.client.get(url).data)
+        response = self.post(action="add_aftermarket", label="wabco", value="415 403 903 2",
+                             note="Replacement kit")
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("tab=aftermarket", response.location)
+        self.assertIn(b"Replacement kit", self.client.get(response.location).data)
+        data = self.client.get("/api/articles/ASC0002").json
+        self.assertFalse(data["original_cross_references"])
+        cross, = [c for group in data["aftermarket_cross_references"] for c in group
+                  if c["brand"] == "WABCO"]
+        self.assertEqual((cross["number"], cross["status"]), ("415 403 903 2", "confirmed"))
+        self.assertEqual(cross["evidence"][0]["origin"], "GS edit")
+        self.assertFalse(cross["archived"])
+        self.assertEqual(self.post(action="add_aftermarket", label="WABCO", value="4154039032").status_code, 409)
+        self.assertEqual(self.post(action="add_aftermarket", label="Miessler", value="12345").status_code, 409)
+        self.assertEqual(self.post(action="add_aftermarket", label="New Brand", value="12345",
+                                   status="needs_review").status_code, 303)
+        self.assertIn(b"New Brand", self.client.get(url).data)
+        self.assertEqual(self.post(action="aftermarket", claim=cross["id"], status="rejected").status_code, 303)
+
+    def test_manual_aftermarket_invalid_input(self):
+        for label, value in [("", "123"), ("Brand", " - "), ("Brand", "1, 2"), ("Brand", "1\n2")]:
+            with self.subTest(label=label, value=value):
+                self.assertEqual(self.post(action="add_aftermarket", label=label, value=value).status_code, 400)
+
     def test_manual_edit_history_and_origin(self):
         self.assertEqual(self.client.post("/articles/ASC0002/review").status_code, 403)
         self.post(action="save", kind="application", label="Model", value="Old")
@@ -579,6 +657,18 @@ class WorkspaceTests(unittest.TestCase):
         form["numbers"] = "37206875176"
         self.assertEqual(self.client.post(endpoint, headers=headers, data=form).status_code, 303)
         with closing(connect(self.path)) as db, db:
+            row = db.execute("SELECT id,status FROM catalog_claim WHERE gs_code='AVB0001' AND kind='oe'").fetchone()
+            self.assertEqual(row["status"], "confirmed")
+            cid = row["id"]
+            self.assertEqual(db.execute("SELECT scope FROM oe_annotation WHERE claim_id=?", (cid,)).fetchone()[0], "fits_assembly")
+            db.execute("INSERT INTO review(claim_id,status,reviewer,note) VALUES (?,'needs_review','test','legacy')", (cid,))
+        for action in ("brand", "approve_linked"):
+            response = self.client.post(endpoint+"?oe_view=assembly_oe", headers=headers,
+                                        data=dict(action=action, rows=[cid], kind="oe", label="BMW"))
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("tab=assembly_oe", response.location)
+        with closing(connect(self.path)) as db, db:
+            self.assertEqual(tuple(db.execute("SELECT label,status FROM catalog_claim WHERE id=?", (cid,)).fetchone()), ("BMW","confirmed"))
             assemblies.refresh(db)
             self.assertEqual(assemblies.links(db)[0]["status"], "confirmed")
         def oe(code):
@@ -591,6 +681,43 @@ class WorkspaceTests(unittest.TestCase):
         self.client.post(endpoint, headers=headers, data=dict(form, status="pending"))
         self.assertTrue(oe("AVB0001"))
         self.assertFalse(oe("ASC0001"))
+
+    def test_manual_links_from_either_side_survive_refresh_without_routing(self):
+        import assemblies
+        with closing(connect(self.path)) as db, db:
+            db.executemany("INSERT INTO article VALUES (?,?,?)",
+                           [("SHA2001","Springs",4), ("SHS2001","Struts",5)])
+
+        def add(code, other, status="pending"):
+            return self.client.post(f"/articles/{code}/review", headers={"Origin":"http://localhost"},
+                                    data=dict(action="add_assembly", other=other, status=status,
+                                              note="Diagram 21"))
+
+        for invalid in ("ASC0002", "AVB9999", "SHA2001"):
+            self.assertEqual(add("ASC0001", invalid).status_code, 400)
+        self.assertEqual(add("ASC0001", "AVB0001", "rejected").status_code, 400)
+        for parent, child, start, other, status in [
+                ("ASC0001","AVB0001","ASC0001","AVB0001","pending"),
+                ("ASC0002","AVB0001","AVB0001","ASC0002","confirmed"),
+                ("SHS2001","SHA2001","SHA2001","SHS2001","confirmed")]:
+            page = self.client.get(f"/articles/{start}?tab=assemblies").get_data(as_text=True)
+            self.assertIn(f'<option value="{other}">', page)
+            self.assertIn('placeholder="Search ' + ('component' if start == parent else 'parent assembly')
+                          + ' by GS code or vehicle"', page)
+            response = add(start, other, status)
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("tab=assemblies", response.location)
+            self.assertEqual(add(other, start).status_code, 400)
+            with closing(connect(self.path)) as db, db:
+                assemblies.refresh(db)
+                self.assertFalse(assemblies.routes(db))
+                pair, = assemblies.links(db, parent)
+                self.assertEqual((pair["child"], pair["status"]), (child, status))
+            for code in (parent, child):
+                page = self.client.get(f"/articles/{code}?tab=assemblies").get_data(as_text=True)
+                self.assertIn(f'id="{parent}-{child}"', page)
+                self.assertIn("Manual link", page)
+                self.assertIn("Diagram 21", page)
 
     def test_air_spring_routes_only_shared_assembly_numbers(self):
         import assemblies
@@ -657,6 +784,49 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(b"12345678901" in table("assembly_waiting"), not direct)
             rows = self.client.get("/api/articles?gap=assembly_waiting").json["articles"]
             self.assertEqual("SHA2001" in [a["code"] for a in rows], not direct)
+
+    def test_bulk_assembly_review_and_return(self):
+        import assemblies
+        numbers = ["37206875176", "37206789938", "37206799419"]
+        with closing(connect(self.path)) as db, db:
+            assemblies.initialize(db)
+            src = add_source(db, "YOUKEY", "batch")
+            ids = []
+            for n in numbers:
+                add_claim(db, "ASC0001", "oe", n, source_id=src, locator=n, raw=n)
+                ids.append(add_claim(db, "AVB0001", "oe", n, source_id=src, locator=n, raw=n))
+            assemblies.refresh(db)
+            assemblies.review(db, "ASC0001", "AVB0001", "confirmed", [])
+
+        def apply(view, status, rows, expected=303):
+            res = self.client.post("/articles/AVB0001/review?oe_view="+view,
+                                   headers={"Origin":"http://localhost"},
+                                   data=dict(action="bulk_review", kind="oe", status=status, rows=rows))
+            self.assertEqual(res.status_code, expected)
+
+        def linked():
+            with closing(connect(self.path)) as db:
+                return {n for _, n, _ in assemblies.routes(db)}
+
+        apply("oe", "assembly", ids)
+        self.assertEqual(linked(), set(numbers))
+        apply("assembly_oe", "needs_review", ids[:2])
+        self.assertEqual(linked(), {numbers[2]})
+        apply("assembly_oe", "rejected", ids, 409)
+        self.assertEqual(linked(), {numbers[2]})
+        apply("assembly_waiting", "assembly", ids[:2])
+        self.assertEqual(linked(), set(numbers))
+        apply("assembly_oe", "rejected", ids[:1])
+        apply("assembly_oe", "return_direct", ids[1:2])
+        self.assertEqual(linked(), {numbers[2]})
+        with closing(connect(self.path)) as db:
+            for cid, status, scope in zip(ids, ["rejected","needs_review","confirmed"],
+                                          ["fits_assembly","direct_replacement","fits_assembly"]):
+                row = db.execute("SELECT status,scope FROM catalog_claim JOIN oe_annotation ON claim_id=id WHERE id=?", (cid,))
+                self.assertEqual(tuple(row.fetchone()), (status,scope))
+        apply("assembly_waiting", "needs_review", ids[:1])
+        apply("assembly_waiting", "assembly", ids[:1])
+        self.assertEqual(linked(), {numbers[0], numbers[2]})
 
     def test_pending_assembly_oe_has_separate_review_table(self):
         url = "/articles/AVB0001"

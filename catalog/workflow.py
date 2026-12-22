@@ -253,6 +253,126 @@ def save_annotation(db, claim_id, form):
         db.execute("DELETE FROM oe_annotation WHERE claim_id=?", (claim_id,))
 
 
+def set_brands(db, article, kind, selected, label):
+    """Keep supplier identities and claim IDs intact, including routed component OEs."""
+    label = " ".join(label.split())
+    if kind not in {"oe", "aftermarket"} or not selected or not compact(label) or len(label) > 160:
+        raise BadRequest("Select rows and enter a brand.")
+    if kind == "oe":
+        label = oe_brands.register(db, label)
+    groups = article["original_cross_references" if kind == "oe" else "aftermarket_cross_references"]
+    remaining = set(selected)
+    occupied, selected_keys = set(), set()
+    updates = []
+    for group in groups:
+        if group[0]["kind"] != kind:
+            continue
+        key = group[0]["search_key"]
+        owner = min(c["id"] for c in group)
+        if owner in selected:
+            remaining.remove(owner)
+            if any(c["status"] != "rejected" for c in group):
+                if key in selected_keys:
+                    raise Conflict("This brand and number would be duplicated.")
+                selected_keys.add(key)
+            updates.extend((c["id"], label, getuser()) for c in group if c["brand"] != label)
+        elif any(c["status"] != "rejected" and c["brand"] and
+                 (compatible_make(c["brand"], label) if kind == "oe" else normalize(c["brand"]) == normalize(label))
+                 for c in group):
+            occupied.add(key)
+    if occupied & selected_keys:
+        raise Conflict("This brand and number would be duplicated.")
+    if remaining:
+        raise BadRequest("Invalid selection. Reload the article.")
+    db.executemany("INSERT INTO brand_edit(claim_id,brand,editor) VALUES (?,?,?)", updates)
+
+
+def review_selected(db, article, kind, selected, status, view, note):
+    component = kind == "oe" and article["code"].startswith(assemblies.COMPONENT_PREFIXES)
+    if not component:
+        view = None
+    if kind not in {"oe", "aftermarket"} or not selected:
+        raise BadRequest("Select cross-references to review.")
+    allowed = {"rejected", "needs_review"}
+    if component:
+        allowed.add("assembly")
+        if view in {"assembly_oe", "assembly_waiting"}:
+            allowed.add("return_direct")
+        else:
+            allowed.add("confirmed")
+    else:
+        allowed.add("confirmed")
+    if status not in allowed:
+        raise BadRequest("Invalid review action.")
+    groups = article["original_cross_references" if kind == "oe" else "aftermarket_cross_references"]
+    rows = {min(c["id"] for c in group): group for group in groups if group[0]["kind"] == kind}
+    if not selected <= rows.keys():
+        raise BadRequest("Invalid selection. Reload the article.")
+    claims = [c for i in sorted(selected) for c in rows[i] if not c.get("archived")]
+    if any(all(c.get("archived") for c in rows[i]) for i in selected):
+        raise Conflict("Restore archived rows before reviewing them.")
+    if component:
+        keys = {c["search_key"] for c in claims}
+        linked = {compact(n) for pair in article["assemblies"] for n in pair["numbers"]}
+        for c in claims:
+            current = ("assembly_oe" if c["search_key"] in linked else
+                       "assembly_waiting" if c.get("annotation", {}).get("scope") == "fits_assembly" else "oe")
+            if current != (view or "oe"):
+                raise Conflict("OE relationships changed. Reload the article.")
+        if view == "assembly_oe" and status != "assembly":
+            for pair in article["assemblies"]:
+                remaining = [n for n in pair["numbers"] if compact(n) not in keys]
+                if remaining != pair["numbers"]:
+                    assemblies.review(db, pair["parent"], article["code"], "confirmed", remaining,
+                                      "Removed selected assembly OEs: " + status)
+    for c in claims:
+        if status == "return_direct" or (view == "assembly_oe" and status != "assembly"):
+            scope = "direct_replacement" if status == "return_direct" else "fits_assembly"
+            save_annotation(db, c["id"], dict(c.get("annotation", {}), scope=scope))
+            c.setdefault("annotation", {})["scope"] = scope
+        review_cross(db, article, kind, c["id"], "needs_review" if status == "return_direct" else status, note)
+    return {c["id"] for c in claims} if status == "assembly" else set()
+
+
+def approve_linked(db, article, selected):
+    linked = {compact(n) for pair in article["assemblies"] if pair["child"] == article["code"]
+              and pair["status"] == "confirmed" for n in pair["numbers"]}
+    claims = {c["id"]: c for group in article["original_cross_references"] for c in group
+              if c["kind"] == "oe" and c["search_key"] in linked}
+    if not selected or not selected <= claims.keys():
+        raise BadRequest("Select linked assembly OEs.")
+    for cid in selected:
+        if claims[cid]["status"] == "rejected":
+            raise Conflict("Reopen rejected OEs before linking them.")
+        review_cross(db, article, "oe", cid, "assembly")
+
+
+def add_aftermarket(db, article, form):
+    """Record a direct listing without importing any supplier OEs."""
+    brand = " ".join(form.get("label", "").split())
+    number = form.get("value", "").strip()
+    note = form.get("note", "").strip()
+    status = form.get("status", "confirmed")
+    if not compact(brand) or len(brand) > 160:
+        raise BadRequest("Enter an aftermarket brand.")
+    if not compact(number) or len(number) > 100 or any(c in number for c in ",;\r\n"):
+        raise BadRequest("Enter one aftermarket article number.")
+    if status not in {"confirmed", "needs_review"} or len(note) > 4000:
+        raise BadRequest("Choose Approved or Pending and use at most 4000 characters for the note.")
+    brand_key, key = normalize(brand), compact(number)
+    for group in article["aftermarket_cross_references"]:
+        for cross in group:
+            if normalize(cross["brand"]) == brand_key and cross["search_key"] == key:
+                raise Conflict("This aftermarket article is already listed. Review the existing row.")
+    brand = next((b for b in oe_brands.aftermarket_choices(db) if normalize(b) == brand_key), brand)
+    code = article["code"]
+    claim_id = add_claim(db, code, "aftermarket", number, label=brand,
+                         source_id=add_source(db, MANUAL, code), locator="GS editor",
+                         raw=dict(brand=brand, number=number, editor=getuser(), note=note),
+                         qualifiers={"gs_edit": uuid4().hex})
+    decision(db, claim_id, status, note)
+
+
 def save_field(db, article, form):
     kind = form.get("kind")
     label = form.get("label", "").strip()

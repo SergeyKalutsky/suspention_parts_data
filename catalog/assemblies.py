@@ -8,6 +8,30 @@ from pathlib import Path
 from catalog import connect, DATABASE, compact, encode
 
 COMPONENT_PREFIXES = ("AVB", "SHA")
+PAIR_TYPES = {"ASC": "AVB", "SHS": "SHA"}
+MANUAL_FACTS = dict(manual=True, parts={}, shared=[], factory=[], pump=[], aftermarket=[], indirect={})
+
+
+def choices(db, code):
+    """Offer existing counterparts, including ones with no automatic evidence."""
+    prefix = PAIR_TYPES.get(code[:3]) or next(
+        (p for p, c in PAIR_TYPES.items() if c == code[:3]), None)
+    if not prefix:
+        return []
+    used = {p[key] for p in links(db, code) for key in ("parent", "child")}
+    return [r[0] for r in db.execute("SELECT code FROM article WHERE substr(code,1,3)=? ORDER BY code",
+                                     (prefix,)) if r[0] not in used]
+
+
+def add_manual(db, code, other, status, note=""):
+    if status not in ("pending", "confirmed") or other not in choices(db, code):
+        raise ValueError("Choose a compatible article without an existing link")
+    parent, child = (code, other) if code[:3] in PAIR_TYPES else (other, code)
+    db.execute("""INSERT INTO assembly_pair(parent,child,facts) VALUES (?,?,?)
+                  ON CONFLICT(parent,child) DO UPDATE SET active=1,facts=excluded.facts""",
+               (parent, child, encode(MANUAL_FACTS)))
+    review(db, parent, child, status, [], note)
+    return parent, child
 
 
 def initialize(db):
@@ -127,11 +151,18 @@ def classified(db, code=None):
     """, (*COMPONENT_PREFIXES, code, code)).fetchall()
 
 
-def refresh(db, approved=None):
-    previous = {(p["parent"],p["child"],n) for p in links(db) for n in p["shared"]}
+def refresh(db, approved=()):
+    saved = links(db)
+    previous = {(p["parent"],p["child"],n) for p in saved for n in p["shared"]}
     found = list(discover(db))
+    # Manual links survive rematching, but only current evidence can offer shared OEs.
+    manual = {(p["parent"], p["child"]) for p in saved if p.get("manual")}
     db.execute("UPDATE assembly_pair SET active=0")
+    db.executemany("UPDATE assembly_pair SET active=1,facts=? WHERE parent=? AND child=?",
+                   ((encode(MANUAL_FACTS), p, c) for p, c in manual))
     for parent, child, facts in found:
+        if (parent, child) in manual:
+            facts["manual"] = True
         db.execute("""INSERT INTO assembly_pair(parent,child,facts,active) VALUES (?,?,?,1)
                       ON CONFLICT(parent,child) DO UPDATE SET facts=excluded.facts,active=1""",
                    (parent, child, encode(facts)))
@@ -152,7 +183,7 @@ def refresh(db, approved=None):
             continue
         pair = choices[0]
         parent = pair["parent"]
-        if pair["status"] != "confirmed" or (cid != approved and (parent,child,n) in previous):
+        if pair["status"] != "confirmed" or (cid not in approved and (parent,child,n) in previous):
             continue
         updates.setdefault((parent,child), set(pair["numbers"])).add(n)
     for (parent,child), numbers in updates.items():

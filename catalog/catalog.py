@@ -317,6 +317,7 @@ def initialize_schema(db):
 
 
 def seed(db):
+    import corporate_brands
     from photos import import_photos
 
     initialize_schema(db)
@@ -325,7 +326,9 @@ def seed(db):
         print(f"Order: {len(codes)} GS articles")
         for path in sorted(SOURCE_DIR.iterdir()):
             spec = next((item for item in CATALOGS if item[0] in path.name), None)
-            if spec:
+            if path == corporate_brands.WORKBOOK:
+                print(f"{path.name}: {corporate_brands.import_brands(db, path)} corporate brands")
+            elif spec:
                 print(f"{path.name}: {import_supplier(db, path, spec, codes)} GS code matches")
             elif "rubber sleeve" in path.name:
                 workbook_source(db, path, "Rubber sleeve quotation")
@@ -379,6 +382,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("seed", help="Import the factory order and mapped supplier workbooks")
     commands.add_parser("structure", help="Update the catalog tables and import supplier photos")
+    commands.add_parser("import-brands", help="Refresh corporate upload names from data/source/Брендс.xlsx")
     commands.add_parser("import-voltage", help="Import the saved Voltage CSV data and photos")
     specialists = commands.add_parser("import-specialists", help="Import saved Arnott and Bilstein articles")
     commands.add_parser("rematch", help="Index all saved suppliers and update OE matches")
@@ -426,6 +430,12 @@ def main():
 
                 initialize_schema(db)
                 import_photos(db)
+            elif args.command == "import-brands":
+                from corporate_brands import import_brands
+
+                with db:
+                    count = import_brands(db)
+                print(f"Imported {count} corporate brand names.")
             elif args.command == "import-voltage":
                 from voltage import import_voltage
 

@@ -10,8 +10,10 @@ import sqlite3
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, url_for
 from workflow import comparison, gs_ids, gs_only, match, match_archived, prepare_offers, review_cross, save_field
 import assemblies
+import corporate_brands
 import matching
 import oe_brands
+from workflow import add_aftermarket, approve_linked, review_selected, set_brands
 
 from catalog import ARTICLE_KINDS, CATEGORIES, DATABASE, GS_CODE, compact, connect, normalize, original_numbers
 
@@ -342,6 +344,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
         assemblies.initialize(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS evidence_by_source ON evidence(source_id,claim_id)")
         oe_brands.initialize(conn)
+        corporate_brands.initialize(conn)
         conn.execute("""CREATE TABLE IF NOT EXISTS checked_article (
             gs_code TEXT PRIMARY KEY REFERENCES article(code) ON DELETE CASCADE
         )""")
@@ -419,7 +422,9 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
 
     @app.get("/api/articles/<code>")
     def api_article(code):
-        return jsonify(gs_only(db(), detail(code)))
+        article = gs_only(db(), detail(code))
+        corporate_brands.BrandMap(db()).annotate(article)
+        return jsonify(article)
 
     @app.get("/assemblies")
     def assembly_index():
@@ -451,8 +456,26 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
             full = detail(code)
             product = comparison(full, claim_id) if action == "match" else None
             removed = []
-            article = gs_only(conn, full, removed=removed)
-            if action in {"notes", "aftermarket_notes"}:
+            bulk = action in {"brand", "approve_linked", "bulk_review"}
+            approved = {claim_id} if action == "oe" else set()
+            article = gs_only(conn, full, removed=removed, show_linked=bulk)
+            if bulk:
+                tab = request.form.get("kind")
+                try:
+                    selected = {int(i) for i in request.form.getlist("rows")}
+                except ValueError:
+                    abort(400)
+                if action == "brand":
+                    set_brands(conn, article, tab, selected, request.form.get("label", ""))
+                elif action == "bulk_review":
+                    routes_before_review = assemblies.routes(conn)
+                    approved = review_selected(conn, article, tab, selected, request.form.get("status"),
+                                               request.args.get("oe_view"), request.form.get("note", ""))
+                elif tab == "oe":
+                    approve_linked(conn, article, selected)
+                else:
+                    abort(400)
+            elif action in {"notes", "aftermarket_notes"}:
                 notes = request.form.get("notes")
                 if notes is None or len(notes) > 16000:
                     abort(400)
@@ -493,6 +516,15 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                     code = next_code
                 else:
                     cross = request.form.get("cross", type=int)
+            elif action == "add_assembly":
+                try:
+                    parent, child = assemblies.add_manual(
+                        conn, code, request.form.get("other", "").strip().upper(),
+                        request.form.get("status"), request.form.get("note", "").strip())
+                except ValueError as exc:
+                    abort(400, str(exc))
+                action = "assembly"
+                tab = "assemblies"
             elif action == "assembly":
                 parent, child = request.form.get("parent"), request.form.get("child")
                 if code not in (parent, child):
@@ -502,7 +534,16 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                                       request.form.getlist("numbers"), request.form.get("note", "").strip())
                 except ValueError as exc:
                     abort(400, str(exc))
+                if request.form.get("status") == "confirmed" and request.form.getlist("numbers"):
+                    component = gs_only(conn, detail(child), show_linked=True)
+                    keys = {compact(n) for n in request.form.getlist("numbers")}
+                    chosen = {c["id"] for group in component["original_cross_references"] for c in group
+                              if c["kind"] == "oe" and c["search_key"] in keys}
+                    approve_linked(conn, component, chosen)
                 tab = "assemblies"
+            elif action == "add_aftermarket":
+                add_aftermarket(conn, article, request.form)
+                tab = "aftermarket"
             elif action == "match_archived":
                 match_archived(conn, article, claim_id)
                 tab = "aftermarket"
@@ -522,12 +563,12 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
             else:
                 abort(400)
             reconcile = (edited.startswith(("AVB","ASC","SHA","SHS")) and
-                         (action == "oe" or action == "save" and request.form.get("kind") == "oe"
+                         (action in {"oe", "brand", "approve_linked"} or action in {"save", "bulk_review"} and request.form.get("kind") == "oe"
                           or action == "match" and request.form.getlist("oe")))
             changed = set()
             if reconcile:
-                before_routes = assemblies.routes(conn)
-                assemblies.refresh(conn, claim_id if action == "oe" else None)
+                before_routes = routes_before_review if action == "bulk_review" else assemblies.routes(conn)
+                assemblies.refresh(conn, approved)
                 for valve, _, pump in before_routes ^ assemblies.routes(conn):
                     changed.update((valve,pump))
             if changed:
@@ -590,7 +631,9 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                                article=article, index=index, tab=tab, link=link, tabs=TABS,
                                active_tab=active_tab, component_oe=component_oe,
                                models=applications() if tab == "assemblies" else {},
-                               brands=oe_brands.choices(db()) if tab == "oe" else [],
+                               counterparts=assemblies.choices(db(), code) if code and tab == "assemblies" else [],
+                               brands=oe_brands.choices(db()) if tab == "oe" else
+                                      oe_brands.aftermarket_choices(db()) if tab == "aftermarket" else [],
                                product=product, update_url=url_for("update", code=code,
                                    oe_view=active_tab if active_tab != tab else None, **filters) if code else None,
                                sections=article_view(article) if article else {})

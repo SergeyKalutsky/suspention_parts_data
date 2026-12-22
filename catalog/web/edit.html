@@ -10,7 +10,8 @@
 {% endmacro %}
 
 {% macro editor(tab, target, brands, assembly=false) %}
-{% set item={'tech':'field','fitment':'application','oe':'OE number'}[tab] %}
+{% set item={'tech':'field','fitment':'application','oe':'OE number','aftermarket':'aftermarket article'}[tab] %}
+{% set aftermarket = tab == 'aftermarket' %}
 <button type="button" data-editor="{}">+ Add {{ item }}</button>
 <dialog class="editor" aria-labelledby="editor-heading">
   <form method="post" action="{{ target }}">
@@ -18,21 +19,30 @@
       <h2 id="editor-heading"><span data-mode>Add</span> {{ item }}</h2>
       <button type="button" data-close-editor aria-label="Close">×</button>
     </div>
-    <input type="hidden" name="action" value="save">
-    <input type="hidden" name="kind" value="{{ {'tech':'technical','fitment':'application','oe':'oe'}[tab] }}">
+    <input type="hidden" name="action" value="{{ 'add_aftermarket' if aftermarket else 'save' }}">
+    <input type="hidden" name="kind" value="{{ {'tech':'technical','fitment':'application'}.get(tab, tab) }}">
     <input type="hidden" name="old">
-    {% if tab=='oe' %}
+    {% if tab=='oe' or aftermarket %}
     <div class="oe-fields">
-      <label>OE number<input name="value" required maxlength="100"></label>
+      <label>{{ 'Article number' if aftermarket else 'OE number' }}<input name="value" required maxlength="100"></label>
       <brand-picker data-brands='{{ brands|tojson }}'>
-        <label for="oe-brand">Brand (optional)</label>
+        <label for="oe-brand">Brand{% if not aftermarket %} (optional){% endif %}</label>
         <div class="brand-input">
-          <input id="oe-brand" name="label" maxlength="160" autocomplete="off"
+          <input id="oe-brand" name="label" maxlength="160" autocomplete="off"{% if aftermarket %} required{% endif %}
                  placeholder="Search or type a new brand" aria-describedby="brand-help">
           <div class="brand-matches" hidden></div>
         </div>
         <small id="brand-help">Save adds new brands to the list.</small>
       </brand-picker>
+      {% if aftermarket %}
+      <label>Status
+        <select name="status">
+          <option value="confirmed">Approved</option>
+          <option value="needs_review">Pending</option>
+        </select>
+      </label>
+      <small>This adds a direct link to the current GS article. OE numbers stay unchanged.</small>
+      {% else %}
       <label>OE designation<input name="oe_designation" maxlength="160" placeholder="e.g. насос"></label>
       <label>Relationship to OE
         <select name="scope">
@@ -41,6 +51,7 @@
           <option value="fits_assembly"{% if assembly %} selected{% endif %}>Part of</option>
         </select>
       </label>
+      {% endif %}
     </div>
     <label>Note<textarea name="note" rows="3" maxlength="4000"></textarea></label>
     {% else %}

@@ -1,0 +1,41 @@
+{% set linked = active_tab == 'assembly_oe' %}
+{% set assembly = linked or active_tab == 'assembly_waiting' %}
+{% macro choice(value, title, hint) %}
+<label class="choice">
+  <input type="radio" name="status" value="{{ value }}" required>
+  <span>{{ title }}<small>{{ hint }}</small></span>
+</label>
+{% endmacro %}
+<dialog class="editor bulk-dialog" aria-labelledby="bulk-title">
+  <form id="bulk" method="post" action="{{ update_url }}">
+    <input type="hidden" name="kind" value="{{ tab }}">
+    <div class="editor-bar">
+      <h2 id="bulk-title">Review selection · {{ code }}</h2>
+      <button type="button" data-close-editor aria-label="Close">×</button>
+    </div>
+    <p class="selection"></p>
+    {% if not assembly %}
+      {{ choice('confirmed', 'Approve', 'Approve as direct OEs.' if component_oe else 'Mark the selected references as approved.') }}
+    {% endif %}
+    {% if component_oe %}
+      {{ choice('assembly', 'Approve' if assembly else 'Mark as assembly OE', 'Keep the current parent links.' if linked else 'Link only when one confirmed parent matches. Otherwise keep in Unlinked.') }}
+    {% endif %}
+    {{ choice('rejected', 'Disapprove', ('Unlink and reject these OEs. ' if linked else 'Reject these references. ') ~ 'Keep the evidence and review history.') }}
+    {{ choice('needs_review', 'Unlink' if linked else 'Reopen', 'Move to Unlinked for review without changing the other links.' if linked else 'Return to pending review.') }}
+    {% if assembly %}
+      {{ choice('return_direct', 'Return to Direct', 'Remove the assembly classification and return to Direct for review.') }}
+    {% endif %}
+    {{ choice('brand', 'Set brand', 'Change the brand and keep review decisions.') }}
+    <brand-picker data-brands='{{ brands|tojson }}' hidden>
+      <div class="brand-input">
+        <input name="label" required disabled maxlength="160" placeholder="New brand" aria-label="Brand for selected rows" autocomplete="off">
+        <div class="brand-matches" hidden></div>
+      </div>
+    </brand-picker>
+    <textarea name="note" hidden disabled maxlength="4000" rows="2" placeholder="Reason (optional)" aria-label="Reason for disapproval"></textarea>
+    <div class="editor-actions">
+      <button type="button" data-close-editor>Cancel</button>
+      <button class="primary" name="action" value="bulk_review" disabled>Apply</button>
+    </div>
+  </form>
+</dialog>
