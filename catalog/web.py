@@ -223,8 +223,8 @@ def article_detail(db, gs_code):
     cross_notes = dict(db.execute("""SELECT n.claim_id, n.notes FROM aftermarket_notes n
                                      JOIN claim c ON c.id=n.claim_id WHERE c.gs_code=?""", (gs_code,)))
     for group in tables["aftermarket_cross_references"]:
-        # Keep the note on the oldest claim regardless of the row's display order.
-        notes = cross_notes.get(min(c["id"] for c in group), "")
+        # A brand change can combine rows that each have notes.
+        notes = "\n\n".join(cross_notes[i] for i in sorted(c["id"] for c in group) if i in cross_notes)
         for claim in group:
             claim["notes"] = notes
     checked = db.execute("SELECT 1 FROM checked_article WHERE gs_code=?", (gs_code,)).fetchone()
@@ -258,6 +258,21 @@ def ordered_matches(numbers, confirmed):
     return sorted(matches, key=lambda match: (not match[1], match[0]))
 
 
+def oe_summary(claims):
+    """Present one editable OE while retaining each claim in the evidence drawer."""
+    priority = {"confirmed": 0, "needs_review": 1, "candidate": 2, "rejected": 3}
+    primary = min(claims, key=lambda c: priority.get(c["status"], 2))
+    if len(claims) == 1:
+        return primary
+    result = dict(primary)
+    result["suppliers"] = sorted({s for c in claims for s in c["suppliers"]})
+    for field in ("added_from", "cross_sources"):
+        result[field] = list({ref["cross_id"]: ref for c in claims for ref in c[field]}.values())
+    if not result.get("annotation"):
+        result["annotation"] = next((c["annotation"] for c in claims if c.get("annotation")), {})
+    return result
+
+
 def article_view(article):
     sources = []
     tabs = {"confirmed_oes": {
@@ -269,7 +284,7 @@ def article_view(article):
         rows = []
         for entry in article[name]:
             claims = entry if isinstance(entry, list) else [entry]
-            first = next((c for c in claims if c.get("brand")), claims[0])
+            first = oe_summary(claims) if key == "oe" else next((c for c in claims if c.get("brand")), claims[0])
             origins = set()
             for claim in claims:
                 for evidence in claim["evidence"]:
@@ -277,7 +292,7 @@ def article_view(article):
                     sources.append((claim, evidence))
             rows.append(dict(label=first.get("brand", first.get("field")),
                              value=first.get("number", first.get("value")),
-                             claims=claims, origins=sorted(origins)))
+                             claims=[first] if key == "oe" else claims, evidence_claims=claims, origins=sorted(origins)))
         if key == "aftermarket":
             for row in rows:
                 row["claims"].sort(key=lambda c: c["archived"])
@@ -294,6 +309,7 @@ def article_view(article):
                 row["status"] = next(iter(statuses)) if len(statuses) == 1 else "mixed"
             rows.sort(key=lambda r: (r["archived"], r["status"] == "rejected", r["label"].casefold(), r["value"]))
         if key == "oe":
+            status_order = {"confirmed": 0, "rejected": 2}
             linked = {compact(n): p["parent"] for p in article["assemblies"]
                       if p["child"] == article.get("code") for n in p["numbers"]}
             for row in rows:
@@ -303,7 +319,6 @@ def article_view(article):
                         and c.get("annotation", {}).get("scope") == "fits_assembly"):
                     row["parents"] = [p for p in article["assemblies"] if p["status"] != "rejected"
                                       and c["search_key"].upper() in p["shared"]]
-            status_order = {"confirmed": 0, "rejected": 2}
             rows.sort(key=lambda r: (
                 not r["parent"],
                 status_order.get(r["claims"][0]["status"], 1),
@@ -486,6 +501,8 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                     if not group:
                         abort(400)
                     owner = min(c["id"] for c in group)
+                    conn.executemany("DELETE FROM aftermarket_notes WHERE claim_id=?",
+                                     [(c["id"],) for c in group if c["id"] != owner])
                     if notes:
                         conn.execute("""INSERT INTO aftermarket_notes (claim_id, notes) VALUES (?, ?)
                                         ON CONFLICT(claim_id) DO UPDATE SET notes=excluded.notes""", (owner, notes))
@@ -555,7 +572,11 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                 review_cross(conn, article, "oe_text", claim_id, "rejected", "Deleted unparsed OE text")
                 tab = "oe"
             elif action in {"oe", "aftermarket"}:
-                review_cross(conn, article, action, claim_id, request.form.get("status"), request.form.get("note", ""))
+                if action == "oe":
+                    approved = next(({c["id"] for c in group} for group in article["original_cross_references"]
+                                     if any(c["id"] == claim_id for c in group)), {claim_id})
+                for cid in sorted(approved) if action == "oe" else [claim_id]:
+                    review_cross(conn, article, action, cid, request.form.get("status"), request.form.get("note", ""))
                 tab = action
             elif action == "save":
                 save_field(conn, article, request.form)

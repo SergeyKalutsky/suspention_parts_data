@@ -1,3 +1,22 @@
+# Generated workbooks, build scripts and local dependencies
+/outputs/
+node_modules/
+~$*.xls*
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Desktop metadata
+Thumbs.db
+.DS_Store
+
 # Collected records and images
 *.[jJ][sS][oO][nN]
 *.[jJ][sS][oO][nN][lL]

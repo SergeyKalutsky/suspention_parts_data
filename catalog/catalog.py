@@ -109,23 +109,43 @@ def add_claim(db, gs_code, kind, value, *, source_id, locator, raw,
     return claim_id
 
 
+def inherited_cells(ranges, read):
+    """Map covered cells to their source range. Coordinates are zero-based, ends exclusive."""
+    cells = {}
+    for top, end, col, right in ranges:
+        if right != col + 1 or end <= top + 1 or col not in (2, 3, 4):
+            continue
+        raw = read(top, col)
+        if tidy(raw):
+            letter = chr(65 + col)
+            for row in range(top + 1, end):
+                cells[row, col] = (raw, f"{letter}{top+1}:{letter}{end}")
+    return cells
+
+
 @contextmanager
-def workbook_rows(path):
+def workbook_rows(path, *, inherited=None):
     if path.suffix.lower() == ".xls":
         import xlrd
 
-        book = xlrd.open_workbook(path, on_demand=True)
+        book = xlrd.open_workbook(path, on_demand=True, formatting_info=inherited is not None)
         try:
             sheet = book.sheet_by_index(0)
+            if inherited is not None:
+                inherited.update(inherited_cells(sheet.merged_cells, sheet.cell_value))
             yield sheet.name, (sheet.row_values(index) for index in range(sheet.nrows))
         finally:
             book.release_resources()
     else:
         from openpyxl import load_workbook
 
-        book = load_workbook(path, read_only=True, data_only=True)
+        book = load_workbook(path, read_only=inherited is None, data_only=True)
         try:
             sheet = book.worksheets[0]
+            if inherited is not None:
+                ranges = ((m.min_row-1, m.max_row, m.min_col-1, m.max_col)
+                          for m in sheet.merged_cells.ranges)
+                inherited.update(inherited_cells(ranges, lambda r, c: sheet.cell(r+1, c+1).value))
             yield sheet.title, sheet.values
         finally:
             book.close()
@@ -248,7 +268,7 @@ def keep_kit_cell(db, gs_code, source_id, locator, raw):
                (gs_code, source_id, locator, encode(raw)))
 
 
-def import_supplier(db, path, specification, supplier_codes):
+def import_supplier(db, path, specification, supplier_codes, *, merged_only=False):
     marker, supplier, prefix, code_column, fields = specification
     kit_only = is_kit_quotation(path)
     source_id = workbook_source(db, path, supplier)
@@ -257,7 +277,8 @@ def import_supplier(db, path, specification, supplier_codes):
         if gs_code.startswith(prefix) and codes[supplier]:
             lookup.setdefault(normalize(codes[supplier]), []).append(gs_code)
     matches = set()
-    with workbook_rows(path) as (sheet, rows):
+    inherited = {} if supplier == "YOUKEY" and code_column == 1 else None
+    with workbook_rows(path, inherited=inherited) as (sheet, rows):
         for row_number, row in enumerate(rows, start=1):
             supplier_code = tidy(field_value(row, code_column))
             for gs_code in lookup.get(normalize(supplier_code), []):
@@ -268,17 +289,50 @@ def import_supplier(db, path, specification, supplier_codes):
                 for column, (kind, label) in fields.items():
                     raw = field_value(row, column)
                     locator = f"{sheet}!{chr(65 + column)}{row_number}"
+                    shared = inherited and inherited.get((row_number-1, column))
+                    if shared and not tidy(raw):
+                        raw, address = shared
+                        locator = f"{sheet}!{address}"
+                    elif merged_only:
+                        continue
                     if kind == "oe" and kit_only:
                         if tidy(raw):
                             keep_kit_cell(db, gs_code, source_id, locator, raw)
                     elif kind == "oe":
                         for claim_kind, value in oe_values(raw):
+                            if shared and claim_kind == "oe":
+                                # Reviewed factory rows may already carry a manually assigned brand.
+                                existing = db.execute("""
+                                    SELECT DISTINCT c.id FROM claim c
+                                    JOIN original_cross_reference x ON x.claim_id=c.id
+                                    JOIN evidence e ON e.claim_id=c.id JOIN source s ON s.id=e.source_id
+                                    WHERE c.gs_code=? AND c.kind='oe' AND x.search_key=?
+                                    AND s.origin IN ('Factory order','YOUKEY','Linyi Tianyi')
+                                """, (gs_code, compact(value))).fetchall()
+                                if len(existing) == 1:
+                                    db.execute("""INSERT INTO evidence(claim_id,source_id,locator,raw)
+                                                  VALUES (?,?,?,?) ON CONFLICT DO NOTHING""",
+                                               (existing[0][0], source_id, locator, encode(raw)))
+                                    continue
                             add_claim(db, gs_code, claim_kind, value, label=label, source_id=source_id,
                                       relationship="unspecified", locator=locator, raw=raw)
                     else:
                         add_claim(db, gs_code, kind, raw, label=label, source_id=source_id,
                                   locator=locator, raw=raw, qualifiers=qualifiers)
     return len(matches)
+
+
+def backfill_youkey(db):
+    """Only import inherited fields and the legacy pictures unlocked by shared OEs."""
+    import legacy_photos
+
+    codes = {row["gs_code"]: {"YOUKEY": row["value"]} for row in db.execute(
+        "SELECT gs_code,value FROM catalog_claim WHERE kind='identifier' AND label='YOUKEY'")}
+    for path in sorted(SOURCE_DIR.glob("YOUKEY*")):
+        spec = next((s for s in CATALOGS if s[1] == "YOUKEY" and s[3] == 1 and s[0] in path.name), None)
+        if spec:
+            import_supplier(db, path, spec, codes, merged_only=True)
+    legacy_photos.attach(db, merged_only=True)
 
 
 def initialize_schema(db):
@@ -318,6 +372,7 @@ def initialize_schema(db):
 
 def seed(db):
     import corporate_brands
+    import legacy_photos
     from photos import import_photos
 
     initialize_schema(db)
@@ -336,6 +391,8 @@ def seed(db):
             elif path.name != ORDER_FILE:
                 print(f"{path.name}: awaiting a verified supplier-column mapping")
     import_photos(db)
+    with db:
+        legacy_photos.attach(db)
 
 
 def import_evidence(db, path):
@@ -381,6 +438,7 @@ def main():
     parser.add_argument("--db", type=Path, default=DATABASE)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("seed", help="Import the factory order and mapped supplier workbooks")
+    commands.add_parser("backfill-youkey", help="Import merged YOUKEY fields and matching legacy photos")
     commands.add_parser("structure", help="Update the catalog tables and import supplier photos")
     commands.add_parser("import-brands", help="Refresh corporate upload names from data/source/Брендс.xlsx")
     commands.add_parser("import-voltage", help="Import the saved Voltage CSV data and photos")
@@ -425,6 +483,10 @@ def main():
         with closing(connect(args.db)) as db:
             if args.command == "seed":
                 seed(db)
+            elif args.command == "backfill-youkey":
+                with db:
+                    backfill_youkey(db)
+                print(f"{db.total_changes} rows added")
             elif args.command == "structure":
                 from photos import import_photos
 

@@ -154,7 +154,13 @@ python catalog/catalog.py structure
 
 This upgrades the tables in place and attaches photos from matching `.xlsx` rows. It skips pictures spanning multiple rows.
 
-The workbook importer reads legacy `.xls` text. For single-cell YOUKEY compressor and air spring photos with matching supplier codes and OE rows, run the separate importer.
+The seed command reads vertically merged YOUKEY OE, specification and application cells and records the shared range. It attaches single-cell compressor and air spring photos from the exact supplier code row. To add missing shared fields and their legacy photos to an existing catalogue, run
+
+```powershell
+python catalog/catalog.py backfill-youkey
+```
+
+To refresh all legacy YOUKEY photos independently, run
 
 ```powershell
 python catalog/legacy_photos.py

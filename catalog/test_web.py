@@ -285,6 +285,41 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT label FROM claim_value WHERE claim_id=?", (cid,)).fetchone()[0], "")
                     self.assertEqual(db.execute("SELECT count(*) FROM brand_edit WHERE claim_id=?", (cid,)).fetchone()[0], 1)
 
+    def test_brand_rename_merges_existing_and_selected_rows(self):
+        for kind, field in (("oe", "original_cross_references"), ("aftermarket", "aftermarket_cross_references")):
+            with closing(connect(self.path)) as db, db:
+                ids = [add_claim(db, "ASC0002", kind, "37220151015", label=brand,
+                                 source_id=add_source(db, "YOUKEY", brand), locator=brand, raw=brand)
+                       for brand in ("MERCEDES BENZ", "BMW", "Other")]
+            self.assertEqual(self.post(action=kind, claim=ids[0], status="confirmed").status_code, 303)
+            if kind == "aftermarket":
+                for cid in ids[:2]:
+                    self.post(action="aftermarket_notes", claim=cid, notes=str(cid))
+            form = dict(action="brand", kind=kind, label="BMW")
+            self.assertEqual(self.post(**form, rows=[ids[0], ids[2]]).status_code, 303)
+            groups = self.client.get("/api/articles/ASC0002").json[field]
+            merged = next(g for g in groups if any(c["id"] == ids[0] for c in g))
+            self.assertEqual({c["id"] for c in merged}, set(ids))
+            self.assertEqual({c["brand"] for c in merged}, {"BMW"})
+            self.assertEqual({c["status"] for c in merged}, {"confirmed", "candidate"})
+            if kind == "aftermarket":
+                self.assertEqual(merged[0]["notes"], f"{ids[0]}\n\n{ids[1]}")
+            page = self.client.get("/articles/ASC0002?tab=" + kind).data
+            self.assertEqual(page.count(b'aria-label="Select BMW 37220151015"'), 1)
+            if kind == "oe":
+                row = page.split(b'aria-label="Select BMW 37220151015"')[1].split(b"</tr>")[0]
+                for marker in (b'class="factory-badge"', b'class="pencil"', b'class="badge confirmed"',
+                               b'<strong>YOUKEY</strong>', b'class="review"'):
+                    self.assertEqual(row.count(marker), 1, marker)
+                self.assertNotIn(b'aria-label="Approve ', row)
+                self.assertEqual(self.post(action="oe", claim=ids[0], status="needs_review").status_code, 303)
+                self.assertEqual(self.post(action="save", kind="oe", old=ids[0], label="MINI",
+                                           value="37220151015").status_code, 303)
+                groups = self.client.get("/api/articles/ASC0002").json[field]
+                merged = next(g for g in groups if any(c["id"] == ids[0] for c in g))
+                self.assertEqual({c["id"] for c in merged}, set(ids))
+                self.assertEqual({(c["brand"], c["status"]) for c in merged}, {("MINI", "needs_review")})
+
     def test_delete_unparsed_oe(self):
         with closing(connect(self.path)) as db, db:
             source = add_source(db, "YOUKEY", "file")
@@ -336,7 +371,10 @@ class WorkspaceTests(unittest.TestCase):
         form = dict(action="save", kind="oe", value="558103M000", label="KIA")
         self.assertEqual(self.post(**form).status_code, 409)
         self.assertEqual(self.post(**form, old=first).status_code, 303)
-        self.assertEqual(self.post(**dict(form, old=second, value="55810-3M000")).status_code, 409)
+        self.assertEqual(self.post(**dict(form, old=second, value="55810-3M000")).status_code, 303)
+        groups = self.client.get("/api/articles/ASC0002").json["original_cross_references"]
+        merged = next(g for g in groups if any(c["id"] == second for c in g))
+        self.assertEqual({c["number"] for c in merged}, {"558103M000", "55810-3M000"})
 
         def rows():
             groups = self.client.get("/api/articles/ASC0002").json["original_cross_references"]

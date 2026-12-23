@@ -128,6 +128,15 @@ def gs_only(db, article, *, ids=None, removed=None, show_linked=False):
         for c, in article["original_cross_references"]:
             if c["id"] in notes:
                 c["annotation"] = notes[c["id"]]
+    # Merge display rows only. Each source keeps its own review and annotation.
+    groups = {}
+    for c, in retained:
+        key = c["id"]
+        if c["kind"] == "oe" and c["brand"]:
+            assembly = c.get("annotation", {}).get("scope") == "fits_assembly"
+            key = (normalize(c["brand"]), c["search_key"], assembly)
+        groups.setdefault(key, []).append(c)
+    article["original_cross_references"] = list(groups.values())
     return article
 
 
@@ -262,26 +271,14 @@ def set_brands(db, article, kind, selected, label):
         label = oe_brands.register(db, label)
     groups = article["original_cross_references" if kind == "oe" else "aftermarket_cross_references"]
     remaining = set(selected)
-    occupied, selected_keys = set(), set()
     updates = []
     for group in groups:
         if group[0]["kind"] != kind:
             continue
-        key = group[0]["search_key"]
         owner = min(c["id"] for c in group)
         if owner in selected:
             remaining.remove(owner)
-            if any(c["status"] != "rejected" for c in group):
-                if key in selected_keys:
-                    raise Conflict("This brand and number would be duplicated.")
-                selected_keys.add(key)
             updates.extend((c["id"], label, getuser()) for c in group if c["brand"] != label)
-        elif any(c["status"] != "rejected" and c["brand"] and
-                 (compatible_make(c["brand"], label) if kind == "oe" else normalize(c["brand"]) == normalize(label))
-                 for c in group):
-            occupied.add(key)
-    if occupied & selected_keys:
-        raise Conflict("This brand and number would be duplicated.")
     if remaining:
         raise BadRequest("Invalid selection. Reload the article.")
     db.executemany("INSERT INTO brand_edit(claim_id,brand,editor) VALUES (?,?,?)", updates)
@@ -374,6 +371,25 @@ def add_aftermarket(db, article, form):
 
 
 def save_field(db, article, form):
+    old_id = form.get("old", type=int)
+    if old_id and form.get("kind") == "oe":
+        group = next((g for g in article["original_cross_references"]
+                      if any(c["id"] == old_id for c in g)), [])
+        if len(group) > 1:
+            label = form.get("label", "").strip()
+            if label and compact(form.get("value", "")) == group[0]["search_key"]:
+                set_brands(db, article, "oe", {min(c["id"] for c in group)}, label)
+                if "oe_designation" in form:
+                    for c in group:
+                        save_annotation(db, c["id"], form)
+            else:
+                for c in group:
+                    save_claim(db, article, form, c["id"])
+            return
+    save_claim(db, article, form, old_id)
+
+
+def save_claim(db, article, form, old_id):
     kind = form.get("kind")
     label = form.get("label", "").strip()
     value = form.get("value", "").strip()
@@ -381,7 +397,6 @@ def save_field(db, article, form):
             or len(label) > 160 or (not label and kind != "oe")):
         raise BadRequest("Enter a field and value.")
     claims = gs_claims(article)
-    old_id = form.get("old", type=int)
     old = claims.get(old_id, {})
     if kind == "oe" and label != old.get("brand"):
         label = oe_brands.register(db, label)
@@ -402,6 +417,13 @@ def save_field(db, article, form):
             raise BadRequest("Enter one OE number.")
         key = compact(value)
         branding = bool(label) and old.get("search_key") == key
+        if branding and any(c["kind"] == "oe" and c["id"] != old_id and c["search_key"] == key
+                            and normalize(c["brand"]) == normalize(label) for c in claims.values()):
+            db.execute("INSERT INTO brand_edit(claim_id,brand,editor) VALUES (?,?,?)",
+                       (old_id, label, getuser()))
+            if "oe_designation" in form:
+                save_annotation(db, old_id, form)
+            return
         for c in claims.values():
             if c["kind"] != "oe" or c["id"] == old_id or c["search_key"] != key:
                 continue

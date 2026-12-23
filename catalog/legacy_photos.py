@@ -5,7 +5,7 @@ import struct
 
 import xlrd
 
-from catalog import add_source, connect, DATABASE, ROOT, normalize, encode
+from catalog import connect, DATABASE, ROOT, normalize, encode, inherited_cells
 
 
 def records(data):
@@ -65,7 +65,7 @@ def pictures(book):
         yield anchor[3], mime, data
 
 
-def attach(db):
+def attach(db, *, merged_only=False):
     mapping = {}
     for row in db.execute("""SELECT c.gs_code,t.value FROM claim c JOIN tech_info t ON t.claim_id=c.id
                              WHERE c.kind='identifier' AND t.field='YOUKEY'"""):
@@ -75,20 +75,28 @@ def attach(db):
         if path.parent != ROOT / "data/source":
             continue
         revision = sha256(path.read_bytes()).hexdigest()
-        with xlrd.open_workbook(str(path), on_demand=True) as book:
+        source = db.execute("SELECT id FROM source WHERE origin='YOUKEY' AND location=? AND revision=?",
+                            (src["location"], revision)).fetchone()
+        if not source:
+            continue
+        source_id = source["id"]
+        with xlrd.open_workbook(str(path), on_demand=True, formatting_info=True) as book:
             if any(sheet.nrows for sheet in book.sheets()[1:]):
                 continue
             sheet = book.sheet_by_index(0)
+            inherited = inherited_cells(sheet.merged_cells, sheet.cell_value)
             for row, mime, data in pictures(book):
+                if merged_only and (row, 2) not in inherited:
+                    continue
+                raw, address = inherited.get((row, 2), (sheet.cell_value(row, 2), f"C{row+1}"))
                 key = normalize(str(sheet.cell_value(row, 1)))
                 for code in mapping.get(key, ()):
                     # Require an exact supplier key and independent imported evidence from the same row.
                     if not db.execute("""SELECT 1 FROM evidence e JOIN claim c ON c.id=e.claim_id
                         JOIN source s ON s.id=e.source_id
-                        WHERE s.location=? AND c.gs_code=? AND e.locator=? AND e.raw=?""",
-                        (src["location"], code, f"{sheet.name}!C{row+1}", encode(sheet.cell_value(row,2)))).fetchone():
+                        WHERE s.id=? AND c.gs_code=? AND e.locator=? AND e.raw=?""",
+                        (source_id, code, f"{sheet.name}!{address}", encode(raw))).fetchone():
                         continue
-                    source_id = add_source(db, "YOUKEY", src["location"], revision)
                     photo = sha256(data).hexdigest()
                     db.execute("INSERT OR IGNORE INTO photo VALUES (?,?,?)", (photo,mime,data))
                     db.execute("INSERT OR IGNORE INTO article_photo VALUES (?,?,?,?,?)",

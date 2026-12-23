@@ -36,7 +36,7 @@ def article(db, code, full=False):
     result["oe"] = [
         dict(id=c["id"], number=c["number"], brand=c["brand"], status=c["status"],
              suppliers=c["suppliers"], annotation=c.get("annotation"))
-        for c, in data["original_cross_references"] if c["kind"] == "oe"
+        for group in data["original_cross_references"] for c in group if c["kind"] == "oe"
     ]
     result["aftermarket"] = [
         dict(id=c["id"], brand=c["brand"], number=c["number"], status=c["status"],

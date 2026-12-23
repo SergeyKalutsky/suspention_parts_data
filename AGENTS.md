@@ -14,6 +14,12 @@ Treat a request to check or recheck as read-only unless the user also asks for e
 4. **Test assembly fit.** Ask whether the component **can be part of** the proposed assembly in a documented configuration. It may be sold separately. Verify how the parts connect using the diagram, connecting line, mounting hardware or installation instructions. Check relevant differences such as port count, fittings and electrical connectors. Distinguish a hose connection from direct mounting. Do not extend one verified application to every vehicle using the pump.
 5. **Report the outcome.** Give the recommendation first, then the saved status, exact codes, supporting links or workbook cells, and any limits or conflicting evidence. Say which decisions to keep, change or leave pending and why. If evidence is insufficient, identify the missing check. State what was actually changed.
 
+### Display order in reports
+
+List GS articles, OEs and aftermarket references in the order shown in the app. Preserve the app's tabs and sections, use one row per reference and put recommendations beside each row. Keep proposed additions separate. For a subset, preserve the relative order of the visible rows.
+
+Check the current display order before reporting, especially after review changes. For article details, use the same read-only projection as the site in `catalog/web.py` (`workflow.gs_only` with the relevant tab settings, then `web.article_view`). The research JSON can have a different order.
+
 ### Example – AVB0014 and ASC0033
 
 For the [Mercedes W211 parts diagram, group 32/232](https://merc.com.ua/mercedes-benz/cat/originalniy-katalog/42b4218df0da5defea050673f44d72eb), option 489, position 40 is compressor A2113200304 (ASC0033). Position 160 is valve block A2113200158 (AVB0014). Position 170 explicitly connects them by air line A2113270245 or A2113271745 depending on chassis. Use the callouts from the diagram being reviewed, as numbering varies.

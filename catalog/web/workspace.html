@@ -191,7 +191,7 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
     {% else %}
       {% for row in records %}
       <tr{% if row.archived %} data-status="archived"{% elif tab=='aftermarket' %} data-status="{{ row.status }}"{% elif tab=='oe' %} id="oe-{{ row.claims[0].id }}" data-status="{{ row.claims[0].status }}"{% endif %}><td>
-          {% if bulk and row.claims[0].kind==tab %}<input type="checkbox" form="bulk" data-number="{{ row.value }}" name="rows" value="{{ row.claims|map(attribute='id')|min }}" aria-label="Select {{ row.label }} {{ row.value }}"> {% endif %}{{ row.label or '—' }}</td>
+          {% if bulk and row.claims[0].kind==tab %}<input type="checkbox" form="bulk" data-number="{{ row.value }}" name="rows" value="{{ row.evidence_claims|map(attribute='id')|min }}" aria-label="Select {{ row.label }} {{ row.value }}"> {% endif %}{{ row.label or '—' }}</td>
         <td>{% if tab=='aftermarket' %}{{ jump(link(code,'aftermarket',row.claims[0].id),row.value,'compare-link') }}
             {{ aftermarket_notes(row.claims[0], row.label ~ ' ' ~ row.value) }}
           {% else %}<strong>{{ row.value }}</strong>{% endif %}
@@ -238,7 +238,9 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
         {% endfor %}
         {% call cross_sources(row.claims) %}
         <details><summary>{{ row.origins|join(', ') or 'Details' }}</summary>
-          {% for c in row.claims %}{% for e in c.evidence %}<small>#{{ c.id }} · {{ e.origin }} · {{ e.locator }}</small>
+          {% for c in row.evidence_claims %}
+          {% if tab=='oe' and row.evidence_claims|length > 1 %}<small>#{{ c.id }} · {{ c.status }}{% if c.note %} · {{ c.note }}{% endif %}</small>{% endif %}
+          {% for e in c.evidence %}<small>#{{ c.id }} · {{ e.origin }} · {{ e.locator }}</small>
           <details><summary>Raw evidence</summary><span>{{ e.location }}</span><pre>{{ e.raw|tojson(indent=2) }}</pre></details>{% endfor %}{% endfor %}
         </details>
         {% endcall %}</td>
