@@ -8,6 +8,8 @@ When the user requests changes to the catalogue site, check whether its local se
 
 Treat a request to check or recheck as read-only unless the user also asks for edits. A saved decision or **Checked** flag records prior work. Verify it against the evidence.
 
+**Always show the evidence for each catalogue decision.** Cite a source beside each reference, including proposed additions and rejections. Give a direct link, diagram and callout, or workbook sheet and cell, and state what it establishes for that exact number and suffix. Distinguish a documented OE supersession from an aftermarket interchange. If the evidence is incomplete or conflicting, leave the decision pending and name the missing check.
+
 1. **Read the current record.** Run the article summary, then inspect `--full` for the original supplier rows, photos where available, notes and review history. Look up the OEs together and inspect the assembly report. Read the other article in each relevant pair.
 2. **Identify the exact part.** Compare the supplier order code, description and photo with the manufacturer's parts list and numbered diagram. If the gallery looks different, trace the callout and check whether it shows a sensor, fitting or other separately listed part. Explain any remaining discrepancy.
 3. **Verify each cross.** Check the exact number, suffix, part type, position and relevant vehicle options or chassis breaks. Prefer the vehicle manufacturer's parts catalogue and the part maker's technical data. Trace repeated listings back to their source. A shared OE or vehicle model is a lead. Check each aftermarket variant before endorsing it.

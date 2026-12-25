@@ -150,6 +150,16 @@ td details:not([open]) > :not(summary) {display:none}
 .offers label,.offers > div {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;padding:6px;border-bottom:1px solid var(--line)}
 .offers label:has(input) {cursor:pointer}
 .offers small {margin-left:auto}
+.utility-panel > summary {cursor:pointer;font-weight:600;color:#006965}
+.utility-form {margin-top:10px;padding:12px;background:#f2f7f8;border:1px solid var(--line);border-radius:8px}
+.utility-form p {margin:0 0 10px}
+.utility-form input:is([type=search],[name=label]) {width:100%}
+.utility-tools {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0;font-size:13px}
+.utility-tools brand-picker {flex:1 1 190px}
+.utility-tools [data-clear] {margin-left:auto}
+.utility-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr))}
+.utility-list label:has(:checked) {background:#def4ef}
+.utility-list small {margin:10px}
 input[type=checkbox] {accent-color:var(--accent)}
 .primary,.primary:hover {background:var(--accent);color:white;border-color:var(--accent);font-weight:600}
 .primary:hover {background:#075652}
@@ -223,6 +233,8 @@ dialog.review-dialog {width:min(94vw,420px)}
 .route {background:#ebf6f5;padding:12px;border-radius:6px;margin:10px 0;font-weight:600}
 .route a {color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .route .badge {margin-left:auto}
+.assign-oe {flex-wrap:wrap;gap:6px;margin-top:6px}
+.assign-oe select,.assign-oe button {height:32px;padding:4px 8px;border:1px solid var(--line);border-radius:5px;font:inherit}
 .assembly-form {border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
 .assembly-form small,.number-options {flex-basis:100%}
 .number-options label {background:#f1f5f8;padding:6px;cursor:pointer}

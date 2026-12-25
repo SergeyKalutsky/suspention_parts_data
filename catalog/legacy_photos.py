@@ -5,7 +5,7 @@ import struct
 
 import xlrd
 
-from catalog import connect, DATABASE, ROOT, normalize, encode, inherited_cells
+from catalog import connect, DATABASE, ROOT, normalize, encode, inherited_cells, youkey_keys
 
 
 def records(data):
@@ -65,11 +65,12 @@ def pictures(book):
         yield anchor[3], mime, data
 
 
-def attach(db, *, merged_only=False):
+def attach(db, *, merged_only=False, multiline_only=False):
     mapping = {}
     for row in db.execute("""SELECT c.gs_code,t.value FROM claim c JOIN tech_info t ON t.claim_id=c.id
                              WHERE c.kind='identifier' AND t.field='YOUKEY'"""):
-        mapping.setdefault(normalize(row["value"]), set()).add(row["gs_code"])
+        for key in youkey_keys(row["value"]):
+            mapping.setdefault(key, set()).add((row["gs_code"], normalize(row["value"])))
     for src in db.execute("SELECT DISTINCT location FROM source WHERE origin='YOUKEY' AND location LIKE '%.xls'").fetchall():
         path = (ROOT / src["location"]).resolve()
         if path.parent != ROOT / "data/source":
@@ -89,8 +90,10 @@ def attach(db, *, merged_only=False):
                 if merged_only and (row, 2) not in inherited:
                     continue
                 raw, address = inherited.get((row, 2), (sheet.cell_value(row, 2), f"C{row+1}"))
-                key = normalize(str(sheet.cell_value(row, 1)))
-                for code in mapping.get(key, ()):
+                value = str(sheet.cell_value(row, 1))
+                for code, original in {pair for key in youkey_keys(value) for pair in mapping.get(key, ())}:
+                    if multiline_only and original == normalize(value):
+                        continue
                     # Require an exact supplier key and independent imported evidence from the same row.
                     if not db.execute("""SELECT 1 FROM evidence e JOIN claim c ON c.id=e.claim_id
                         JOIN source s ON s.id=e.source_id

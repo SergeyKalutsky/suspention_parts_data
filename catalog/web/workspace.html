@@ -227,9 +227,21 @@ Assembly OE via {{ pair.parent }} · {{ pair.numbers|join(', ') }}
           {% if row.claims|length > 1 %}<small>#{{ c.id }}</small>{% endif %}
           <span class="badge {{ c.status }}">{{ 'Approved' if tab in ['oe','aftermarket'] and c.status=='confirmed' else {'needs_review':'Pending','candidate':'Reported'}.get(c.status,c.status|capitalize) }}</span>
           {% if row.parents is defined and c.status!='rejected' %}
-            {% for pair in row.parents %}
+            {% set can_assign = oe_parents and not read_only and c.status=='confirmed' %}
+            {% if can_assign %}
+            <form class="assign-oe" action="{{ update_url }}" method="post" hx-post="{{ update_url }}" hx-target="#work">
+              <input type="hidden" name="action" value="assign_oe">
+              <input type="hidden" name="claim" value="{{ c.id }}">
+              <select name="parent" required aria-label="Parent assembly for {{ row.value }}">
+                {% include 'parent_options.html' %}
+              </select>
+              <button type="submit">Link</button>
+            </form>
+            <small>Adds an approved OE to the parent if missing.</small>
+            {% endif %}
+            {% for pair in row.parents if not can_assign or pair.parent not in oe_parents %}
               <small><a href="{{ link(code,'assemblies') }}#{{ pair.parent }}-{{ code }}">Review {{ pair.parent }} →</a></small>
-            {% else %}<small>Unlinked</small>{% endfor %}
+            {% else %}{% if not can_assign %}<small>Unlinked</small>{% endif %}{% endfor %}
           {% endif %}
           {% if c.missing_source %}<span class="badge needs_review" title="The last supporting aftermarket link was removed. Review this approved OE.">⚠ No active source</span>{% endif %}
           {% if c.note %}<small class="oe-note">{{ c.reviewer }} · {{ c.note }}</small>{% endif %}{% endfor %}{% endif %}</td>

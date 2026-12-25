@@ -331,6 +331,45 @@ def review_selected(db, article, kind, selected, status, view, note):
     return {c["id"] for c in claims} if status == "assembly" else set()
 
 
+def assign_assembly_oes(db, article, parent, claims):
+    """Extend one confirmed link without changing other routing decisions."""
+    child = article["code"]
+    pair = next((p for p in article["assemblies"] if p["child"] == child
+                 and p["parent"] == parent and p["status"] == "confirmed"), None)
+    if not pair or not claims or any(not c or c["status"] != "confirmed" for c in claims):
+        raise Conflict("Choose an approved unlinked assembly OE and a confirmed parent.")
+    numbers = set(pair["numbers"])
+    for claim in claims:
+        ensure_parent_oe(db, parent, child, claim)
+        numbers.add(claim["search_key"].upper())
+    assemblies.refresh(db, auto_link=False)
+    note = f"Assigned {', '.join(c['number'] for c in claims)} from {child} to {parent}"
+    try:
+        assemblies.review(db, parent, child, "confirmed", numbers, note)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+
+
+def ensure_parent_oe(db, parent, child, claim):
+    key = claim["search_key"]
+    existing = db.execute("""SELECT label,status FROM catalog_claim c
+        WHERE gs_code=? AND kind='oe' AND search_key=? AND NOT EXISTS (
+            SELECT 1 FROM evidence e JOIN source s ON s.id=e.source_id
+            WHERE s.origin='GS edit' AND json_extract(e.raw,'$.replaces')=c.id)""",
+        (parent, key)).fetchall()
+    note = f"Assigned {claim['number']} from {child} to {parent}"
+    if existing:
+        if not any(status != "rejected" and compatible_make(label, claim["brand"])
+                   for label, status in existing):
+            raise Conflict("Check the rejected OE or conflicting brand on the parent first.")
+    else:
+        cid = add_claim(db, parent, "oe", claim["number"], label=claim["brand"],
+                        source_id=add_source(db, MANUAL, parent), locator="Assembly assignment",
+                        raw=dict(editor=getuser(), child=child, child_claim=claim["id"]),
+                        qualifiers={"gs_edit": uuid4().hex})
+        decision(db, cid, "confirmed", note)
+
+
 def approve_linked(db, article, selected):
     linked = {compact(n) for pair in article["assemblies"] if pair["child"] == article["code"]
               and pair["status"] == "confirmed" for n in pair["numbers"]}
@@ -466,6 +505,11 @@ def prepare_offers(article, product):
             if c["kind"] == "oe":
                 known[c["search_key"]].append(c)
     product["existing"] = []
+    # Routed matches belong to the parent. Keep them visible on the cross
+    # without offering to queue them again as direct component OEs.
+    for number, via in product["cross"]["assembly_matches"].items():
+        product["existing"].append(dict(number=number, brands=[], basis=via,
+                                        statuses=["linked"], suppliers=[]))
     direct = {compact(o["number"]) for o in product["offers"].values()}
     for token, offer in list(product["offers"].items()):
         key = compact(offer["number"])
@@ -480,17 +524,42 @@ def prepare_offers(article, product):
         else:
             offer["former"] = key in former
 
-    # Utility lists also contain aftermarket codes. Show only demonstrated
-    # OE matches, read-only, without creating selectable OE proposals.
+    # Keep unbranded utilities separate from preselected supplier OE offers.
+    product["utility_choices"] = {}
     matched = {compact(n) for n in product["cross"]["matching_oes"]}
     for number in product["utilities"]:
         key = compact(number)
+        if key and key not in direct and key not in routed and not known.get(key):
+            product["utility_choices"][key] = number
         if key in direct or key in routed or (key not in matched and key not in former and key not in known):
             continue
         statuses = sorted({c["status"] for c in known[key]})
         product["existing"].append(dict(number=number, brands=[], basis="Utility number",
                                         statuses=statuses or ["former" if key in former else "matched"],
                                         suppliers=known[key][0]["suppliers"] if known[key] else []))
+
+
+def queue_utilities(db, article, product, selected, label, removed=()):
+    cross = product["cross"]
+    label = " ".join(label.split())
+    if cross.get("archived") or cross["status"] == "rejected" or not selected or not compact(label) or len(label) > 160:
+        raise BadRequest("Select utility numbers and enter an OE brand.")
+    if not selected <= product["utility_choices"].keys():
+        raise Conflict("Utility selection changed. Reload the article.")
+    brand = oe_brands.register(db, label)
+    offers = {}
+    for evidence in cross["evidence"]:
+        raw = evidence["raw"]
+        if not isinstance(raw, dict):
+            continue
+        for number in raw.get("utility_numbers", []):
+            key = compact(number)
+            if key in selected and key not in offers:
+                offers[key] = dict(brand=brand, brands=[], number=number, basis="Utility number",
+                                   evidence=evidence, gs_brand=brand, gs_number=key.upper())
+    if offers.keys() != selected:
+        raise Conflict("Utility evidence changed. Reload the article.")
+    match(db, article, dict(product, offers=offers), selected, removed)
 
 
 def match(db, article, product, selected, removed=()):

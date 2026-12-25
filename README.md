@@ -160,6 +160,16 @@ The seed command reads vertically merged YOUKEY OE, specification and applicatio
 python catalog/catalog.py backfill-youkey
 ```
 
+YOUKEY codes can occupy separate lines in either the order or the supplier workbook. The importer keeps whole-cell matches and also matches complete code lines, including parenthesized aliases. Suffixes remain significant. A new match with conflicting left/right positions is reported and skipped.
+
+To recover only rows missed by whole-cell matching in an existing database, run
+
+```powershell
+python catalog/catalog.py backfill-youkey --multiline
+```
+
+This writes supplier evidence and matching legacy photos. Review new candidates before approval, especially when a supplier lists opposite-side OE numbers. OE cells from the 0904 repair-kit quotation remain audit-only.
+
 To refresh all legacy YOUKEY photos independently, run
 
 ```powershell

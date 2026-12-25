@@ -3,7 +3,7 @@ from hashlib import sha256
 import mimetypes
 import re
 
-from catalog import ROOT, add_claim, compact, normalize, tidy
+from catalog import ROOT, add_claim, compact, encode, normalize, tidy
 from photos import ALLOWED_IMAGES
 
 
@@ -99,13 +99,17 @@ def photo(db, root, gs_code, source_id, locator, scope, image):
 
 
 def add_article(db, gs_code, source_id, locator, raw, article, brand, number, product_type, position,
-                *, image_root=None):
+                *, image_root=None, cross_id=None):
     scope = f"{brand} {number}"
     qualifiers = {"catalogue_article": scope}
     if position:
         qualifiers["fitting_position"] = position
     common = dict(source_id=source_id, locator=locator, qualifiers=qualifiers)
-    cross_id = add_claim(db, gs_code, "aftermarket", number, label=brand, relationship="unspecified", raw=raw, **common)
+    if cross_id is None:
+        cross_id = add_claim(db, gs_code, "aftermarket", number, label=brand, relationship="unspecified", raw=raw, **common)
+    else:
+        db.execute("INSERT OR IGNORE INTO evidence(claim_id,source_id,locator,raw) VALUES (?,?,?,?)",
+                   (cross_id, source_id, locator, encode(raw)))
     fields = {"Product type": product_type}
     fields.update(article.get("info", {}))
     fields.update(article["criteria"])

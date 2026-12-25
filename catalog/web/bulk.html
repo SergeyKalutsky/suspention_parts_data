@@ -20,6 +20,12 @@
     {% if component_oe %}
       {{ choice('assembly', 'Approve' if assembly else 'Mark as assembly OE', 'Keep the current parent links.' if linked else 'Link only when one confirmed parent matches. Otherwise keep in Unlinked.') }}
     {% endif %}
+    {% if oe_parents %}
+      {{ choice('assign_oe', 'Link to existing assembly', 'Link all selected OEs to one parent. Missing OEs will be added to that parent as approved.') }}
+      <select name="parent" aria-label="Parent assembly for selected OEs" required disabled hidden>
+        {% include 'parent_options.html' %}
+      </select>
+    {% endif %}
     {{ choice('rejected', 'Disapprove', ('Unlink and reject these OEs. ' if linked else 'Reject these references. ') ~ 'Keep the evidence and review history.') }}
     {{ choice('needs_review', 'Unlink' if linked else 'Reopen', 'Move to Unlinked for review without changing the other links.' if linked else 'Return to pending review.') }}
     {% if assembly %}

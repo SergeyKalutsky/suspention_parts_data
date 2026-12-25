@@ -13,7 +13,7 @@ import assemblies
 import corporate_brands
 import matching
 import oe_brands
-from workflow import add_aftermarket, approve_linked, review_selected, set_brands
+from workflow import add_aftermarket, approve_linked, assign_assembly_oes, queue_utilities, review_selected, set_brands
 
 from catalog import ARTICLE_KINDS, CATEGORIES, DATABASE, GS_CODE, compact, connect, normalize, original_numbers
 
@@ -336,7 +336,7 @@ def article_view(article):
     return tabs
 
 
-def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_client=None, edit_network=None):
+def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_client=None, edit_network=None, view_network=None):
     app = Flask(__name__, template_folder="web")
     app.add_template_global(aftermarket_count)
     app.add_template_global(ordered_matches)
@@ -349,7 +349,12 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                 if not request.remote_addr or ip_address(request.remote_addr) not in edit_network:
                     abort(403)
                 return
-            if request.remote_addr != str(allow_client) or request.method not in ("GET", "HEAD"):
+            if request.method not in ("GET", "HEAD"):
+                abort(403)
+            if view_network is not None:
+                if not request.remote_addr or ip_address(request.remote_addr) not in view_network:
+                    abort(403)
+            elif request.remote_addr != str(allow_client):
                 abort(403)
 
     app.jinja_env.globals["read_only"] = bool(share_address) and edit_network is None
@@ -469,7 +474,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                 previous, pending = listings.get((version(), tuple(filters.items())), (None, None))
             before = conn.execute("PRAGMA data_version").fetchone()[0]
             full = detail(code)
-            product = comparison(full, claim_id) if action == "match" else None
+            product = comparison(full, claim_id) if action in {"match", "utilities"} else None
             removed = []
             bulk = action in {"brand", "approve_linked", "bulk_review"}
             approved = {claim_id} if action == "oe" else set()
@@ -482,6 +487,16 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                     abort(400)
                 if action == "brand":
                     set_brands(conn, article, tab, selected, request.form.get("label", ""))
+                elif action == "bulk_review" and request.form.get("status") == "assign_oe":
+                    if tab != "oe" or request.args.get("oe_view") != "assembly_waiting" or not selected:
+                        abort(400)
+                    parent, child = request.form.get("parent"), code
+                    rows = {min(c["id"] for c in r["evidence_claims"]): r["claims"][0]
+                            for r in article_view(article)["assembly_waiting"]}
+                    if not selected <= rows.keys():
+                        abort(409, "OE selection changed. Reload the article.")
+                    assign_assembly_oes(conn, article, parent, [rows[i] for i in sorted(selected)])
+                    action = "assembly"
                 elif action == "bulk_review":
                     routes_before_review = assemblies.routes(conn)
                     approved = review_selected(conn, article, tab, selected, request.form.get("status"),
@@ -533,6 +548,13 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                     code = next_code
                 else:
                     cross = request.form.get("cross", type=int)
+            elif action == "assign_oe":
+                parent, child = request.form.get("parent"), code
+                claim = next((r["claims"][0] for r in article_view(article)["assembly_waiting"]
+                              if r["claims"][0]["id"] == claim_id), None)
+                assign_assembly_oes(conn, article, parent, [claim])
+                action = "assembly"
+                tab = "oe"
             elif action == "add_assembly":
                 try:
                     parent, child = assemblies.add_manual(
@@ -564,6 +586,11 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
             elif action == "match_archived":
                 match_archived(conn, article, claim_id)
                 tab = "aftermarket"
+            elif action == "utilities":
+                prepare_offers(article, product)
+                queue_utilities(conn, article, product, set(request.form.getlist("utility")),
+                                request.form.get("label", ""), removed)
+                tab = "oe"
             elif action == "match":
                 prepare_offers(article, product)
                 match(conn, article, product, set(request.form.getlist("oe")), removed)
@@ -585,7 +612,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                 abort(400)
             reconcile = (edited.startswith(("AVB","ASC","SHA","SHS")) and
                          (action in {"oe", "brand", "approve_linked"} or action in {"save", "bulk_review"} and request.form.get("kind") == "oe"
-                          or action == "match" and request.form.getlist("oe")))
+                          or action == "utilities" or action == "match" and request.form.getlist("oe")))
             changed = set()
             if reconcile:
                 before_routes = routes_before_review if action == "bulk_review" else assemblies.routes(conn)
@@ -598,7 +625,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
                 matching.sync(conn, {parent, child})
             elif action == "oe":
                 matching.review_oe(conn, article, claim_id, request.form.get("status"))
-            elif action == "match" or request.form.get("kind") == "oe":
+            elif action in {"match", "utilities"} or request.form.get("kind") == "oe":
                 matching.sync(conn, {code})
         # Carry over only the current filter and only for a single-article edit.
         # If another writer committed in between, let the next GET reload everything.
@@ -638,6 +665,16 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
         component_oe = bool(code and code.startswith(assemblies.COMPONENT_PREFIXES) and tab == "oe" and not product)
         active_tab = requested if component_oe else tab
         article = gs_only(db(), full, show_linked=component_oe) if full else None
+        parents = {}
+        if article and active_tab == "assembly_waiting":
+            for pair in article["assemblies"]:
+                if pair["child"] == code and pair["status"] == "confirmed":
+                    parent = pair["parent"]
+                    position = db().execute("""SELECT c.value FROM catalog_claim c
+                        JOIN evidence e ON c.id=e.claim_id JOIN source s ON s.id=e.source_id
+                        WHERE c.gs_code=? AND c.label='Fitting position' AND s.origin='Factory order'
+                        AND c.status!='rejected' ORDER BY c.id DESC LIMIT 1""", (parent,)).fetchone()
+                    parents[parent] = position[0] if position else ""
         if article and product:
             prepare_offers(article, product)
         index = codes.index(code) if code in codes else None
@@ -650,10 +687,10 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
         return render_template("workspace.html" if partial else "index.html",
                                groups=GROUPS, gaps=GAPS, filters=filters, data=data,
                                article=article, index=index, tab=tab, link=link, tabs=TABS,
-                               active_tab=active_tab, component_oe=component_oe,
+                               active_tab=active_tab, component_oe=component_oe, oe_parents=parents,
                                models=applications() if tab == "assemblies" else {},
                                counterparts=assemblies.choices(db(), code) if code and tab == "assemblies" else [],
-                               brands=oe_brands.choices(db()) if tab == "oe" else
+                               brands=oe_brands.choices(db()) if tab == "oe" or product else
                                       oe_brands.aftermarket_choices(db()) if tab == "aftermarket" else [],
                                product=product, update_url=url_for("update", code=code,
                                    oe_view=active_tab if active_tab != tab else None, **filters) if code else None,
@@ -662,7 +699,7 @@ def create_app(db_path=DATABASE, *, observer=None, share_address=None, allow_cli
     return app
 
 
-def serve_catalog(db_path, port, share_address=None, allow_client=None, *, edit_network=None):
+def serve_catalog(db_path, port, share_address=None, allow_client=None, *, edit_network=None, view_network=None):
     from waitress import serve
 
     host = str(share_address or "127.0.0.1")
@@ -670,5 +707,5 @@ def serve_catalog(db_path, port, share_address=None, allow_client=None, *, edit_
     # Keep WAL open between requests instead of checkpointing on every disconnect.
     with closing(sqlite3.connect(db_path, check_same_thread=False)) as observer:
         app = create_app(db_path, observer=observer, share_address=share_address,
-                         allow_client=allow_client, edit_network=edit_network)
+                         allow_client=allow_client, edit_network=edit_network, view_network=view_network)
         serve(app, host=host, port=port)

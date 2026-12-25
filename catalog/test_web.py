@@ -93,6 +93,16 @@ class WorkspaceTests(unittest.TestCase):
                                      data={"action":"check","checked":"1"}).status_code,403)
         self.assertEqual(self.client.get(url).status_code,400)
 
+    def test_lan_viewing(self):
+        from ipaddress import ip_network
+        client = create_app(self.path, share_address="192.168.1.10",
+                            view_network=ip_network("192.168.1.0/24")).test_client()
+        url = "http://192.168.1.10:8766/articles/AVB0001"
+        remote = {"REMOTE_ADDR": "192.168.1.11"}
+        self.assertIn(b"Read only", client.get(url, environ_overrides=remote).data)
+        self.assertEqual(client.post(url + "/review", environ_overrides=remote).status_code, 403)
+        self.assertEqual(client.get(url, environ_overrides={"REMOTE_ADDR": "192.168.2.1"}).status_code, 403)
+
     def test_lan_editing(self):
         from ipaddress import ip_network
         client = create_app(self.path, share_address="192.168.1.10",
@@ -787,6 +797,22 @@ class WorkspaceTests(unittest.TestCase):
         visible = self.client.get("/api/articles/SHA2001").json["original_cross_references"]
         self.assertEqual([r["number"] for r, in visible], [missing])
 
+        # An explicit assignment can extend a confirmed pair even without prior overlap.
+        waiting = self.client.get(url+"?tab=assembly_waiting").data
+        self.assertIn(b'Parent assembly for 37106877553', waiting)
+        self.assertIn(b'<option value="SHS2001">', waiting)
+        assign = dict(action="assign_oe", claim=ids[1])
+        self.assertEqual(post(parent="SHS2002", **assign).status_code, 409)
+        self.assertEqual(post(parent="SHS2001", **assign).status_code, 303)
+        self.assertEqual(post(parent="SHS2001", **assign).status_code, 409)
+        with closing(connect(self.path)) as db, db:
+            assemblies.refresh(db)
+            self.assertEqual(assemblies.routes(db), {("SHA2001", n, "SHS2001") for n in (shared, missing)})
+        self.assertEqual(self.client.get("/api/articles/SHA2001").json["original_cross_references"], [])
+        groups = self.client.get("/api/articles/SHS2001").json["original_cross_references"]
+        self.assertEqual([c["status"] for group in groups for c in group if c["number"] == missing],
+                         ["confirmed"])
+
     def test_voltage_order_match_survives_without_oe_overlap(self):
         import matching
         with closing(connect(self.path)) as db, db:
@@ -822,6 +848,43 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(b"12345678901" in table("assembly_waiting"), not direct)
             rows = self.client.get("/api/articles?gap=assembly_waiting").json["articles"]
             self.assertEqual("SHA2001" in [a["code"] for a in rows], not direct)
+
+    def test_bulk_assign_to_existing_parent(self):
+        import assemblies
+        url = "/articles/SHA2001"
+        numbers = ["37106877551", "37106877552", "37106877553"]
+        with closing(connect(self.path)) as db, db:
+            for code in ("SHA2001", "SHS2001", "SHS2002"):
+                db.execute("INSERT INTO article VALUES (?,?,?)", (code, code[:3], 4 if code.startswith("SHA") else 5))
+            src = add_source(db, "YOUKEY", "batch")
+            ids = [add_claim(db, "SHA2001", "oe", n, source_id=src, locator=n, raw=n) for n in numbers]
+            for parent in ("SHS2001", "SHS2002"):
+                assemblies.add_manual(db, "SHA2001", parent, "confirmed")
+            rejected = add_claim(db, "SHS2002", "oe", numbers[1], source_id=src, locator="old", raw=numbers[1])
+            db.execute("INSERT INTO review(claim_id,status,reviewer,note) VALUES (?,'rejected','test','')", (rejected,))
+
+        def submit(rows, parent="SHS2001", status="assign_oe", view="assembly_waiting"):
+            return self.client.post(url+"/review?oe_view="+view, headers={"Origin":"http://localhost"},
+                                    data=dict(action="bulk_review", kind="oe", status=status, rows=rows, parent=parent))
+
+        self.assertEqual(submit(ids, status="assembly", view="oe").status_code, 303)
+        self.assertEqual(submit(ids[2:], status="needs_review").status_code, 303)
+        dialog = self.client.get(url+"?tab=assembly_waiting").data.split(b'id="bulk"')[1].split(b"</form>")[0]
+        self.assertIn(b"Link to existing assembly", dialog)
+        self.assertIn(b'value="SHS2001"', dialog)
+        self.assertEqual(submit(ids).status_code, 409)
+        self.assertEqual(submit(ids[:2], "SHS2002").status_code, 409)
+        with closing(connect(self.path)) as db:
+            self.assertFalse(assemblies.routes(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM claim WHERE gs_code LIKE 'SHS%'").fetchone()[0], 1)
+        response = submit(ids[:2])
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("tab=assembly_waiting", response.location)
+        self.assertEqual(submit(ids[:2]).status_code, 409)
+        with closing(connect(self.path)) as db:
+            self.assertEqual(assemblies.routes(db), {("SHA2001", n, "SHS2001") for n in numbers[:2]})
+            self.assertEqual(db.execute("SELECT status FROM catalog_claim WHERE id=?", (ids[2],)).fetchone()[0],
+                             "needs_review")
 
     def test_bulk_assembly_review_and_return(self):
         import assemblies
@@ -930,6 +993,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn(number, table("oe"))
         ref = detail()["aftermarket_cross_references"][0][0]
         self.assertEqual(ref["assembly_matches"], {number:"Via ASC0002"})
+        page = self.client.get(f"/articles/AVB0001?cross={cross}").get_data(as_text=True)
+        offers = page.split('<div class="offers">')[1].split('</form>')[0]
+        self.assertIn(number, offers)
+        self.assertIn("Via ASC0002", offers)
+        self.assertNotIn('name="oe"', offers)
+        self.assertNotIn("No OE numbers", offers)
         self.assertEqual(ref["status"],"confirmed")
         self.assertFalse(ref["archived"])
         self.assertIn(b"Via ASC0002", self.client.get("/articles/AVB0001").data)
@@ -948,6 +1017,62 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(valve(**dict(form,numbers=[number,"37206799419"])).status_code,303)
         self.assertEqual(detail()["original_cross_references"][0][0]["number"],"37206789938")
         self.assertEqual(valve(**dict(form,parent="ASC0001",numbers="37206799419")).status_code,400)
+
+    def test_supplier_capture_enriches_manual_cross_once(self):
+        import matching
+        import zlib
+        with closing(connect(self.path)) as db, db:
+            matching.initialize(db)
+            code = "ASC0002"
+            add_claim(db, code, "oe", "1234567", source_id=add_source(db, "YOUKEY", "order"),
+                      locator="A1", raw="1234567")
+            cid = add_claim(db, code, "aftermarket", "71058", label="AIC", qualifiers={"gs_edit":"manual"},
+                            source_id=add_source(db, "GS edit", code), locator="GS editor", raw={})
+            sid = add_source(db, "AIC catalog", "71058.json")
+            refs = json.dumps({"oe_numbers":{"AUDI":["1234567","7654321"]}})
+            item = json.dumps({"criteria":{"Quality":"Original"}, "product_type":"Compressor"})
+            db.execute("INSERT INTO supplier_offer VALUES (?,?,?,?,?,?,?,?)",
+                       ("capture", sid, "AIC", "71058", "ASC", "", refs, zlib.compress(item.encode())))
+            for _ in range(2):
+                matching.sync(db, {code})
+            self.assertEqual(db.execute("SELECT count(*) FROM evidence WHERE claim_id=?", (cid,)).fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM catalog_claim WHERE value='71058'").fetchone()[0], 1)
+        page = self.client.get(f"/articles/ASC0002?cross={cid}").data
+        self.assertIn(b"7654321", page)
+        self.assertIn(b"Quality", page)
+
+    def test_utility_candidates_require_brand_and_source_and_preserve_decisions(self):
+        with closing(connect(self.path)) as db, db:
+            cross = db.execute("SELECT id FROM claim WHERE gs_code='ASC0002'").fetchone()[0]
+            raw = {"utility_numbers": ["958-358-503-00", "95835850300", "7P6-503-J", "VB-3265"]}
+            db.execute("UPDATE evidence SET raw=? WHERE claim_id=?", (json.dumps(raw), cross))
+        url = f"/articles/ASC0002?cross={cross}"
+        page = self.client.get(url).get_data(as_text=True)
+        self.assertEqual(page.count('name="utility" value="95835850300"'), 1)
+        self.assertNotIn('name="utility" value="95835850300" checked', page)
+
+        def queue(numbers, brand="PORSCHE"):
+            return self.post(action="utilities", claim=cross, utility=numbers, label=brand)
+
+        self.assertEqual(queue([]).status_code, 400)
+        self.assertEqual(queue(["95835850300"], "  ").status_code, 400)
+        self.assertEqual(queue(["95835850300", "unknown"]).status_code, 409)
+        response = queue(["95835850300", "7p6503j", "95835850300"])
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("tab=oe", response.location)
+        with closing(connect(self.path)) as db:
+            rows = db.execute("""SELECT c.value,c.label,c.status,e.raw FROM catalog_claim c
+                JOIN evidence e ON c.id=e.claim_id WHERE c.kind='oe' ORDER BY c.value""").fetchall()
+            self.assertEqual([tuple(r[:3]) for r in rows],
+                             [("7P6503J", "PORSCHE", "needs_review"), ("95835850300", "PORSCHE", "needs_review")])
+            self.assertEqual(json.loads(rows[1][3])["basis"], "Utility number")
+            self.assertEqual(json.loads(rows[1][3])["cross_id"], cross)
+            self.assertEqual(db.execute("SELECT status FROM catalog_claim WHERE id=?", (cross,)).fetchone()[0],
+                             "confirmed")
+        self.assertEqual(queue(["95835850300"], "VW").status_code, 409)
+        self.assertNotIn('name="utility" value="95835850300"', self.client.get(url).get_data(as_text=True))
+        self.assertEqual(self.post(action="aftermarket", claim=cross, status="rejected").status_code, 303)
+        self.assertEqual(queue(["vb3265"]).status_code, 400)
 
     def test_all_oe_matches_archive_and_restore(self):
         from matching import sync

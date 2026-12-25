@@ -151,7 +151,7 @@ def classified(db, code=None):
     """, (*COMPONENT_PREFIXES, code, code)).fetchall()
 
 
-def refresh(db, approved=()):
+def refresh(db, approved=(), *, auto_link=True):
     saved = links(db)
     previous = {(p["parent"],p["child"],n) for p in saved for n in p["shared"]}
     found = list(discover(db))
@@ -166,6 +166,8 @@ def refresh(db, approved=()):
         db.execute("""INSERT INTO assembly_pair(parent,child,facts,active) VALUES (?,?,?,1)
                       ON CONFLICT(parent,child) DO UPDATE SET facts=excluded.facts,active=1""",
                    (parent, child, encode(facts)))
+    if not auto_link:
+        return len(found)
     # A new shared number can extend an already confirmed pair. Never choose
     # between competing pumps or silently restore an explicitly unchecked OE.
     candidates = defaultdict(list)

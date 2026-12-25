@@ -268,20 +268,56 @@ def keep_kit_cell(db, gs_code, source_id, locator, raw):
                (gs_code, source_id, locator, encode(raw)))
 
 
-def import_supplier(db, path, specification, supplier_codes, *, merged_only=False):
+def youkey_keys(value):
+    """Keep the original lookup and accept complete code lines, never partial suffixes."""
+    value = tidy(value)
+    keys = {normalize(value)} if value else set()
+    for line in value.splitlines():
+        key = normalize(line)
+        if key.startswith("(") and key.endswith(")"):
+            key = key[1:-1].strip()
+        if re.fullmatch(r"[a-z]+[0-9][a-z0-9-]*", key):
+            keys.add(key)
+    return keys
+
+
+def conflicting_side(order, supplier):
+    sides = {"left", "right"}
+    expected = sides.intersection(re.findall(r"[a-z]+", normalize(order)))
+    actual = sides.intersection(re.findall(r"[a-z]+", normalize(supplier)))
+    return bool(expected and actual and expected.isdisjoint(actual))
+
+
+def import_supplier(db, path, specification, supplier_codes, *, merged_only=False, multiline_only=False):
     marker, supplier, prefix, code_column, fields = specification
     kit_only = is_kit_quotation(path)
     source_id = workbook_source(db, path, supplier)
     lookup = {}
     for gs_code, codes in supplier_codes.items():
         if gs_code.startswith(prefix) and codes[supplier]:
-            lookup.setdefault(normalize(codes[supplier]), []).append(gs_code)
+            keys = youkey_keys(codes[supplier]) if supplier == "YOUKEY" else {normalize(codes[supplier])}
+            for key in keys:
+                lookup.setdefault(key, set()).add(gs_code)
+    positions = dict(db.execute("""SELECT gs_code,value FROM catalog_claim
+        WHERE kind='technical' AND label='Fitting position' AND id IN (
+            SELECT claim_id FROM evidence JOIN source ON source.id=evidence.source_id
+            WHERE origin='Factory order')""")) if supplier == "YOUKEY" else {}
     matches = set()
     inherited = {} if supplier == "YOUKEY" and code_column == 1 else None
     with workbook_rows(path, inherited=inherited) as (sheet, rows):
         for row_number, row in enumerate(rows, start=1):
             supplier_code = tidy(field_value(row, code_column))
-            for gs_code in lookup.get(normalize(supplier_code), []):
+            keys = youkey_keys(supplier_code) if supplier == "YOUKEY" else {normalize(supplier_code)}
+            for gs_code in sorted({gs for key in keys for gs in lookup.get(key, ())}):
+                alias = normalize(supplier_code) != normalize(supplier_codes[gs_code][supplier])
+                if multiline_only and not alias:
+                    continue
+                if alias and prefix in ("SHA", "SHS"):
+                    side = tidy(field_value(row, 3 if code_column == 1 else 4))
+                    if conflicting_side(positions.get(gs_code, ""), side):
+                        print(f"Skipped {gs_code} {path.name} {sheet}!{row_number}: "
+                              f"{positions[gs_code]} vs {side}")
+                        continue
                 matches.add(gs_code)
                 qualifiers = {"supplier_code": supplier_code}
                 if kit_only:
@@ -300,15 +336,16 @@ def import_supplier(db, path, specification, supplier_codes, *, merged_only=Fals
                             keep_kit_cell(db, gs_code, source_id, locator, raw)
                     elif kind == "oe":
                         for claim_kind, value in oe_values(raw):
-                            if shared and claim_kind == "oe":
+                            if (shared or alias) and claim_kind == "oe":
                                 # Reviewed factory rows may already carry a manually assigned brand.
                                 existing = db.execute("""
                                     SELECT DISTINCT c.id FROM claim c
                                     JOIN original_cross_reference x ON x.claim_id=c.id
                                     JOIN evidence e ON e.claim_id=c.id JOIN source s ON s.id=e.source_id
                                     WHERE c.gs_code=? AND c.kind='oe' AND x.search_key=?
-                                    AND s.origin IN ('Factory order','YOUKEY','Linyi Tianyi')
-                                """, (gs_code, compact(value))).fetchall()
+                                    AND (s.origin IN ('Factory order','YOUKEY','Linyi Tianyi')
+                                         OR (? AND s.origin IN ('GS edit','Matched aftermarket','Reviewed catalogue')))
+                                """, (gs_code, compact(value), alias)).fetchall()
                                 if len(existing) == 1:
                                     db.execute("""INSERT INTO evidence(claim_id,source_id,locator,raw)
                                                   VALUES (?,?,?,?) ON CONFLICT DO NOTHING""",
@@ -322,17 +359,18 @@ def import_supplier(db, path, specification, supplier_codes, *, merged_only=Fals
     return len(matches)
 
 
-def backfill_youkey(db):
-    """Only import inherited fields and the legacy pictures unlocked by shared OEs."""
+def backfill_youkey(db, *, multiline_only=False):
+    """Recover either shared cells or previously unmatched code aliases."""
     import legacy_photos
 
     codes = {row["gs_code"]: {"YOUKEY": row["value"]} for row in db.execute(
         "SELECT gs_code,value FROM catalog_claim WHERE kind='identifier' AND label='YOUKEY'")}
-    for path in sorted(SOURCE_DIR.glob("YOUKEY*")):
-        spec = next((s for s in CATALOGS if s[1] == "YOUKEY" and s[3] == 1 and s[0] in path.name), None)
+    for path in sorted(SOURCE_DIR.iterdir()):
+        spec = next((s for s in CATALOGS if s[1] == "YOUKEY" and s[0] in path.name
+                     and (multiline_only or s[3] == 1)), None)
         if spec:
-            import_supplier(db, path, spec, codes, merged_only=True)
-    legacy_photos.attach(db, merged_only=True)
+            import_supplier(db, path, spec, codes, merged_only=not multiline_only, multiline_only=multiline_only)
+    legacy_photos.attach(db, merged_only=not multiline_only, multiline_only=multiline_only)
 
 
 def initialize_schema(db):
@@ -438,7 +476,8 @@ def main():
     parser.add_argument("--db", type=Path, default=DATABASE)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("seed", help="Import the factory order and mapped supplier workbooks")
-    commands.add_parser("backfill-youkey", help="Import merged YOUKEY fields and matching legacy photos")
+    backfill = commands.add_parser("backfill-youkey", help="Import merged YOUKEY fields and matching legacy photos")
+    backfill.add_argument("--multiline", action="store_true", help="Only recover rows matched by individual code lines")
     commands.add_parser("structure", help="Update the catalog tables and import supplier photos")
     commands.add_parser("import-brands", help="Refresh corporate upload names from data/source/Брендс.xlsx")
     commands.add_parser("import-voltage", help="Import the saved Voltage CSV data and photos")
@@ -457,7 +496,9 @@ def main():
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--share-address", type=IPv4Address, help="Local office IPv4 address for a separate shared listener")
     serve.add_argument("--allow-client", type=IPv4Address, help="Only allow this coworker's IPv4 address")
-    serve.add_argument("--edit-lan", type=IPv4Interface, help="Separate editing listener on an office IP/prefix")
+    lan_mode = serve.add_mutually_exclusive_group()
+    lan_mode.add_argument("--edit-lan", type=IPv4Interface, help="Separate editing listener on an office IP/prefix")
+    lan_mode.add_argument("--view-lan", type=IPv4Interface, help="Read-only listener on an office IP/prefix")
     args = parser.parse_args()
     if args.command != "seed" and not args.db.is_file():
         parser.error("Database missing. Run the seed command first.")
@@ -465,12 +506,15 @@ def main():
         if args.command == "serve":
             from web import serve_catalog
 
-            if args.edit_lan:
-                lan = args.edit_lan
+            lan = args.edit_lan or args.view_lan
+            if lan:
                 if (args.share_address or args.allow_client or not lan.network.is_private
                         or lan.ip.is_loopback or lan.ip.is_unspecified or lan.ip.is_reserved):
-                    parser.error("Use --edit-lan alone with a private office interface and prefix.")
-                serve_catalog(args.db, args.port, lan.ip, edit_network=lan.network)
+                    parser.error("Use the LAN option alone with a private office interface and prefix.")
+                if args.view_lan:
+                    serve_catalog(args.db, args.port, lan.ip, view_network=lan.network)
+                else:
+                    serve_catalog(args.db, args.port, lan.ip, edit_network=lan.network)
                 return
             if bool(args.share_address) != bool(args.allow_client):
                 parser.error("Provide both --share-address and --allow-client for sharing.")
@@ -485,7 +529,7 @@ def main():
                 seed(db)
             elif args.command == "backfill-youkey":
                 with db:
-                    backfill_youkey(db)
+                    backfill_youkey(db, multiline_only=args.multiline)
                 print(f"{db.total_changes} rows added")
             elif args.command == "structure":
                 from photos import import_photos

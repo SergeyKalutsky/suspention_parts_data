@@ -1,0 +1,4 @@
+<option value="">Choose parent</option>
+{% for parent, position in oe_parents.items() %}
+<option value="{{ parent }}">{{ parent }}{% if position %} · {{ position }}{% endif %}</option>
+{% endfor %}

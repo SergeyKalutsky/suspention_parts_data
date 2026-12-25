@@ -136,7 +136,7 @@ def offers(db, prefixes=None):
             yield brand, number, prefix, position, sid, json.loads(refs), signature, None
 
 
-def attach(db, code, brand, number, sid, refs, signature, matched):
+def attach(db, code, brand, number, sid, refs, signature, matched, *, cross_id=None):
     locator = f"Article {number}"
     raw = dict(refs, article=number, matched_oe=[
         dict(brand=b, number=n, basis=basis) for _, b, n, basis in sorted(matched)])
@@ -152,7 +152,7 @@ def attach(db, code, brand, number, sid, refs, signature, matched):
     if brand == "FEBI":
         root /= "results"
     return add_article(db, code, sid, locator, raw, item, brand, number, item["product_type"],
-                       position, image_root=root)[0]
+                       position, image_root=root, cross_id=cross_id)[0]
 
 
 def review_oe(db, article, claim_id, status):
@@ -180,12 +180,15 @@ def sync(db, codes=None):
         JOIN source s ON s.id=e.source_id WHERE t.field='Fitting position'
         AND s.origin='Factory order' ORDER BY c.id"""))
     pairs = defaultdict(list)
-    query = """SELECT c.id,x.brand,x.search_key,c.gs_code FROM claim c
+    manual = {}
+    query = """SELECT c.id,x.brand,x.search_key,c.gs_code,x.number,json_extract(c.qualifiers,'$.gs_edit') FROM claim c
                JOIN aftermarket_cross_reference x ON x.claim_id=c.id"""
     if target:
         query += " WHERE c.gs_code=?"
-    for cid, brand, key, code in db.execute(query, (target,) if target else ()):
+    for cid, brand, key, code, number, edit in db.execute(query, (target,) if target else ()):
         pairs[compact(brand), key, code].append(cid)
+        if edit:
+            manual[cid] = (brand, number)
     history = {}
     new = Counter()
     # Prefer full captures for photos and technical fields. Older DB-only evidence
@@ -209,6 +212,12 @@ def sync(db, codes=None):
                 ids.append(attach(db, code, brand, number, sid, refs, signature, matched))
                 new[brand] += 1
             for cid in ids:
+                # Retain the manual cross and its reviews when a full supplier
+                # capture becomes available after the cross was created.
+                if (signature and manual.get(cid) == (brand, number)
+                        and not db.execute("SELECT 1 FROM evidence WHERE claim_id=? AND source_id=?",
+                                           (cid, sid)).fetchone()):
+                    attach(db, code, brand, number, sid, refs, signature, matched, cross_id=cid)
                 for key, _, _, basis in matched:
                     if refs.get("voltage_listing"):
                         basis = "Voltage listing"

@@ -66,6 +66,13 @@ def parse_article(html, base_url, expected_number, root):
     # General and technical information
     info = parse_table("#ad_tbl_main_allg_info")
     criteria = parse_table("#ad_pnl_artikel_kriterien")
+    # Keep product descriptions separate from the accessory and OE lists.
+    for section in ("Brief", "General"):
+        panel = soup.find(id=f"panelToExtend_{section}_Informationart")
+        if panel:
+            description = clean(panel.get_text(" ", strip=True))
+            if description:
+                info[f"{section} Information"] = description
 
     number = info.get("Part Number")
     if not number or "".join(number.split()).upper() != "".join(expected_number.split()).upper():
@@ -135,8 +142,11 @@ def parse_article(html, base_url, expected_number, root):
             image = {"url": urljoin(base_url, src)}
 
     linked = soup.find(string=re.compile(r"Show linked vehicles\s*\(\d+\)"))
+    count = int(re.search(r"\((\d+)\)", linked)[1]) if linked else None
+    if count is not None:
+        info["Linked vehicles (count)"] = str(count)
     return {
-        "linked_vehicle_count": int(re.search(r"\((\d+)\)", linked)[1]) if linked else None,
+        "linked_vehicle_count": count,
         "article": number,
         "brand": brand,
         "product_type": product_type,
@@ -147,6 +157,27 @@ def parse_article(html, base_url, expected_number, root):
         "replacements": replacements,
         "image": image,
     }
+
+
+def parse_vehicle_rows(html, expected_number, make, series):
+    """Parse the vehicle-type tab for one selected model series."""
+    soup = BeautifulSoup(html, "html.parser")
+    if expected_number not in set(soup.stripped_strings):
+        raise CatalogError(f"Vehicle list does not identify {expected_number}")
+    vehicles = []
+    for row in soup.select("tr.row.hover_light"):
+        cells = [" ".join(td.stripped_strings) for td in row.find_all("td", recursive=False)]
+        if len(cells) != 9:
+            raise CatalogError(f"Unexpected vehicle columns for {expected_number}")
+        model, _, dates, kw, hp, cc, cylinders, engine, fuel = cells
+        if not model or not dates or not kw:
+            raise CatalogError(f"Incomplete vehicle row for {expected_number}")
+        vehicle = f"{series} {model} {kw} kW"
+        if engine:
+            vehicle += f" ({engine})"
+        vehicles.append(dict(brand=make, vehicle=vehicle, years=dates,
+                             kw=kw, hp=hp, cc=cc, cylinders=cylinders, engine=engine, fuel=fuel))
+    return vehicles
 
 
 def collect_oem(driver, oem, root):

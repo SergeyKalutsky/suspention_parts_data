@@ -75,6 +75,46 @@ customElements.define("assembly-picker", class extends HTMLElement {
     }
 });
 
+customElements.define("utility-picker", class extends HTMLElement {
+    connectedCallback() {
+        const search = this.querySelector('input[type="search"]');
+        const all = this.querySelector("[data-visible]");
+        const clear = this.querySelector("[data-clear]");
+        const boxes = [...this.querySelectorAll('input[name="utility"]')];
+        const list = this.querySelector(".utility-list");
+        const refresh = () => {
+            const visible = boxes.filter(box => !box.parentElement.hidden);
+            const count = boxes.filter(box => box.checked).length;
+            const shown = visible.filter(box => box.checked).length;
+            all.checked = visible.length > 0 && shown === visible.length;
+            all.indeterminate = shown > 0 && shown < visible.length;
+            all.disabled = !visible.length;
+            list.querySelector("small").hidden = visible.length > 0;
+            this.querySelector("output").textContent = count + " selected" +
+                (count > shown ? " (" + (count - shown) + " hidden)" : "");
+            clear.disabled = this.querySelector('[type="submit"]').disabled = !count;
+        };
+        search.oninput = () => {
+            const term = search.value.toLowerCase().replace(/[^a-z0-9]/g, "");
+            for (const box of boxes) box.parentElement.hidden = !box.value.includes(term);
+            list.scrollTop = 0;
+            refresh();
+        };
+        this.onchange = event => {
+            if (event.target === all) {
+                for (const box of boxes) if (!box.parentElement.hidden) box.checked = all.checked;
+            }
+            refresh();
+        };
+        clear.onclick = () => {
+            for (const box of boxes) box.checked = false;
+            refresh();
+        };
+        search.onkeydown = event => { if (event.key === "Enter") event.preventDefault(); };
+        search.oninput();
+    }
+});
+
 customElements.define("brand-picker", class extends HTMLElement {
     constructor() {
         super();
@@ -223,9 +263,11 @@ function updateSelection(root, selectAll) {
     form.querySelector(".selection").textContent = selected.length + " selected · " +
         selected.map(box => box.dataset.number).join(", ");
     const archived = selected.some(box => box.closest("tr").dataset.status === "archived");
+    const approved = selected.every(box => box.closest("tr").dataset.status === "confirmed");
     for (const option of form.querySelectorAll(".choice input")) {
         option.checked = false;
-        option.closest("label").hidden = archived && option.value !== "brand";
+        option.closest("label").hidden = (archived && option.value !== "brand") ||
+            (option.value === "assign_oe" && !approved);
     }
     updateBulkAction(form);
 }
@@ -236,6 +278,11 @@ function updateBulkAction(form) {
     picker.hidden = picker.querySelector("input").disabled = status !== "brand";
     const note = form.elements.namedItem("note");
     note.hidden = note.disabled = status !== "rejected";
+    const parent = form.elements.namedItem("parent");
+    if (parent) {
+        parent.hidden = parent.disabled = status !== "assign_oe";
+        if (parent.disabled) parent.value = "";
+    }
     const apply = form.querySelector(".primary");
     apply.disabled = !status;
     apply.value = status === "brand" ? "brand" : "bulk_review";

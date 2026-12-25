@@ -71,10 +71,46 @@
       {% endif %}
     </form>
     {{ match_archived(product.cross) }}
+    {% if product.utilities %}
+    <details class="utility-panel" {% if selectable and product.utility_choices and not product.offers %}open{% endif %}>
+      <summary>Utility numbers · {{ product.utilities|length }}</summary>
+      {% if selectable and product.utility_choices %}
+      <utility-picker><form class="utility-form" method="post" action="{{ update_url }}">
+        <input type="hidden" name="action" value="utilities">
+        <input type="hidden" name="claim" value="{{ product.cross.id }}">
+        <p>Choose only OE numbers. This list also includes aftermarket codes and supplier identifiers.</p>
+        <input type="search" placeholder="Filter utility numbers" aria-label="Filter utility numbers">
+        <div class="utility-tools">
+          <label><input type="checkbox" data-visible> Select visible</label>
+          <output aria-live="polite">0 selected</output>
+          <button type="button" data-clear>Clear selection</button>
+        </div>
+        <div class="offers utility-list">
+          {% for key,number in product.utility_choices.items() %}
+          <label><input type="checkbox" name="utility" value="{{ key }}"> <b>{{ number }}</b></label>
+          {% endfor %}
+          <small hidden>No matching numbers</small>
+        </div>
+        <div class="utility-tools">
+          <brand-picker data-brands='{{ brands|tojson }}'>
+            <div class="brand-input">
+              <input name="label" maxlength="160" required autocomplete="off" aria-label="OE brand for selected numbers" placeholder="Search or type OE brand">
+              <div class="brand-matches" hidden></div>
+            </div>
+          </brand-picker>
+          <button type="submit" class="primary">{% if product.cross.status=='confirmed' %}Add selected OEs for review{% else %}Approve match & queue selected OEs{% endif %}</button>
+        </div>
+        <small>One brand applies to all selected numbers. Each OE requires separate approval.</small>
+      </form></utility-picker>
+      {% endif %}
+      {% if not selectable or product.utilities|length != product.utility_choices|length %}
+      <details><summary>Full supplier list including existing OEs and linked references</summary>
+      {{ product.utilities|join(' · ') }}</details>
+      {% endif %}
+    </details>
+    {% endif %}
     <h3>Technical information</h3>{{ facts(product.tech) }}
     <h3>Applications</h3>{{ facts(product.applications) }}
-    {% if product.utilities %}<details><summary>Utility numbers · {{ product.utilities|length }}</summary>
-      <p>These may include aftermarket codes and supplier identifiers.</p>{{ product.utilities|join(' · ') }}</details>{% endif %}
     {% if product.listing or product.listing_photos %}<details><summary>Shared Voltage listing</summary>
       <p>These details describe the parent listing. They may cover multiple aftermarket articles.</p>
       {{ pictures(product.listing_photos,article.photos|length + product.photos|length,'No listing photo') }}
